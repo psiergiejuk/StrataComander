@@ -957,20 +957,40 @@ fn render_frame() -> i64 {
     _draw_pill_hit(px, 9 * sc, 28 * sc, "Tools", theme.c_key_bg(), theme.c_toml(), theme.c_border(), sc, 7, 0)
 
     rx = fw - 12 * sc
-    res_lbl = "1600x900"
+    # Frameless Wayland window controls: [X] [+] [_]
+    rx -= 28 * sc
+    _draw_pill_hit(rx, 9 * sc, 28 * sc, "X", theme.c_key_bg(), theme.c_err(), theme.c_border(), sc, 92, 0)
+    rx -= 4 * sc + 28 * sc
+    _draw_pill_hit(rx, 9 * sc, 28 * sc, "+", theme.c_key_bg(), theme.c_text(), theme.c_border(), sc, 91, 0)
+    rx -= 4 * sc + 28 * sc
+    _draw_pill_hit(rx, 9 * sc, 28 * sc, "_", theme.c_key_bg(), theme.c_text_dim(), theme.c_border(), sc, 90, 0)
+    rx -= 8 * sc
+
+    res_lbl = "1280x720"
     if fw >= 3840 { res_lbl = "4K 3840x2160" }
     if fw >= 2560 and fw < 3840 { res_lbl = "2K 2560x1440" }
     if fw >= 1920 and fw < 2560 { res_lbl = "FHD 1920x1080" }
-    rw = res_lbl.len * 8 * sc + 20 * sc
-    _draw_pill(rx - rw, 9 * sc, 28 * sc, res_lbl, theme.c_key_bg(), theme.c_ring(), theme.c_border(), sc)
-    rx -= rw + 8 * sc
-    iw = 112 * sc
-    ibg = theme.c_key_bg()
-    if g_show_inspector == 1 { ibg = theme.c_accent_bg() }
-    _draw_pill_hit(rx - iw, 9 * sc, 28 * sc, "Ctrl+Q View", ibg, theme.c_text(), theme.c_border(), sc, 9, 0)
-    rx -= iw + 8 * sc
-    pw_btn = 136 * sc
-    _draw_pill_hit(rx - pw_btn, 9 * sc, 28 * sc, "Ctrl+P Palette", theme.c_key_bg(), theme.c_text(), theme.c_border(), sc, 8, 0)
+    if fw >= 1600 and fw < 1920 { res_lbl = "1600x900" }
+    if fw >= 1450 {
+        rw = res_lbl.len * 8 * sc + 20 * sc
+        _draw_pill(rx - rw, 9 * sc, 28 * sc, res_lbl, theme.c_key_bg(), theme.c_ring(), theme.c_border(), sc)
+        rx -= rw + 8 * sc
+        iw = 112 * sc
+        ibg = theme.c_key_bg()
+        if g_show_inspector == 1 { ibg = theme.c_accent_bg() }
+        _draw_pill_hit(rx - iw, 9 * sc, 28 * sc, "Ctrl+Q View", ibg, theme.c_text(), theme.c_border(), sc, 9, 0)
+        rx -= iw + 8 * sc
+        pw_btn = 136 * sc
+        _draw_pill_hit(rx - pw_btn, 9 * sc, 28 * sc, "Ctrl+P Palette", theme.c_key_bg(), theme.c_text(), theme.c_border(), sc, 8, 0)
+    } else {
+        iw = 60 * sc
+        ibg = theme.c_key_bg()
+        if g_show_inspector == 1 { ibg = theme.c_accent_bg() }
+        _draw_pill_hit(rx - iw, 9 * sc, 28 * sc, "View", ibg, theme.c_text(), theme.c_border(), sc, 9, 0)
+        rx -= iw + 6 * sc
+        pw_btn = 78 * sc
+        _draw_pill_hit(rx - pw_btn, 9 * sc, 28 * sc, "Palette", theme.c_key_bg(), theme.c_text(), theme.c_border(), sc, 8, 0)
+    }
 
     wy = top_h + gap
     wh = fh - top_h - bot_h - gap * 2
@@ -1152,6 +1172,9 @@ fn ui_handle_click(mx: i64, my: i64, now_ms: i64) -> i64 {
         ops.ops_proc_cmd("detach")
         return 1
     }
+    if found_act == 90 { return 3 }
+    if found_act == 91 { return 4 }
+    if found_act == 92 { return 2 }
     if found_act >= 1 and found_act <= 6 {
         ops.ops_run_strata_action(found_arg, g_active_pane)
         g_show_console = 1
