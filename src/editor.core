@@ -1,0 +1,228 @@
+//! Built-in zero-libc, zero-heap F4 editor for .core / .json / .toml / text files.
+//! Supports cursor movement, insert/backspace, Ctrl+S save, syntax colors (reusing ui_shell),
+//! and live JSON validity checking.
+
+import std.arena
+import std.sys
+import vfs
+
+buf _ed_buf[65536]
+buf _ed_path[1024]
+
+var g_ed_len, g_ed_path_len, g_ed_cursor, g_ed_scroll, g_ed_kind, g_ed_dirty, g_ed_valid_json: i64
+var g_ed_cur_line, g_ed_cur_col: i64
+
+@no_alloc fn ed_ptr() -> i64 {
+    s = _ed_buf[0..65536]
+    return sys.slice_ptr(s)
+}
+
+@no_alloc fn ed_path_ptr() -> i64 {
+    s = _ed_path[0..1024]
+    return sys.slice_ptr(s)
+}
+
+@no_alloc
+fn ed_meta(k: i64) -> i64 {
+    if k == 0 { return g_ed_len }
+    if k == 1 { return g_ed_cursor }
+    if k == 2 { return g_ed_scroll }
+    if k == 3 { return g_ed_kind }
+    if k == 4 { return g_ed_dirty }
+    if k == 5 { return g_ed_valid_json }
+    if k == 6 { return g_ed_path_len }
+    if k == 7 { return g_ed_cur_line }
+    if k == 8 { return g_ed_cur_col }
+    return 0
+}
+
+@no_alloc
+fn _ed_check_json() -> i64 {
+    bp = ed_ptr()
+    n = g_ed_len
+    if n == 0 { return 0 }
+    depth = 0
+    in_str = 0
+    esc = 0
+    i = 0
+    loop i < n {
+        c = arena.rd8(bp + i)
+        if in_str == 1 {
+            if esc == 1 {
+                esc = 0
+            } else if c == 92 {
+                esc = 1
+            } else if c == 34 {
+                in_str = 0
+            }
+        } else {
+            if c == 34 {
+                in_str = 1
+            } else if c == 123 or c == 91 {
+                depth += 1
+            } else if c == 125 or c == 93 {
+                depth -= 1
+                if depth < 0 { return 0 }
+            }
+        }
+        i += 1
+    }
+    if in_str == 1 or depth != 0 { return 0 }
+    return 1
+}
+
+@no_alloc
+fn _ed_recalc_pos() {
+    bp = ed_ptr()
+    ln = 1
+    col = 1
+    i = 0
+    loop i < g_ed_cursor and i < g_ed_len {
+        if arena.rd8(bp + i) == 10 {
+            ln += 1
+            col = 1
+        } else {
+            col += 1
+        }
+        i += 1
+    }
+    g_ed_cur_line = ln
+    g_ed_cur_col = col
+    if g_ed_kind == 4 {
+        g_ed_valid_json = _ed_check_json()
+    } else {
+        g_ed_valid_json = 0
+    }
+}
+
+@no_alloc
+fn ed_open_selected(pane: i64) -> i64 {
+    cur = vfs.v_pget(pane, 1)
+    knd = vfs.v_eget(pane, cur, 2)
+    if knd == 1 or knd == 2 or knd == 8 or knd == 5 or knd == 9 or knd == 10 { return -1 }
+    pp = ed_path_ptr()
+    pl = vfs.v_copy_child_path(pane, cur, pp, 1024)
+    if pl <= 0 { return -1 }
+    fd = sys.open(pp, 0, 0)
+    if fd < 0 { return -1 }
+    bp = ed_ptr()
+    nr = sys.read(fd, bp, 65535)
+    sys.close(fd)
+    if nr < 0 { nr = 0 }
+    arena.wr8(bp + nr, 0)
+    g_ed_len = nr
+    g_ed_path_len = pl
+    g_ed_cursor = 0
+    g_ed_scroll = 0
+    g_ed_kind = knd
+    g_ed_dirty = 0
+    _ed_recalc_pos()
+    return nr
+}
+
+@no_alloc
+fn ed_save() -> i64 {
+    if g_ed_path_len <= 0 { return -1 }
+    pp = ed_path_ptr()
+    fd = sys.open(pp, 577, 420)
+    if fd < 0 { return -1 }
+    bp = ed_ptr()
+    off = 0
+    loop off < g_ed_len {
+        nw = sys.write(fd, bp + off, g_ed_len - off)
+        if nw <= 0 {
+            sys.close(fd)
+            return -2
+        }
+        off += nw
+    }
+    sys.close(fd)
+    g_ed_dirty = 0
+    _ed_recalc_pos()
+    return 0
+}
+
+@no_alloc
+fn ed_insert_ch(ch: i64) -> i64 {
+    if g_ed_len >= 65530 { return -1 }
+    bp = ed_ptr()
+    i = g_ed_len
+    loop i > g_ed_cursor {
+        arena.wr8(bp + i, arena.rd8(bp + i - 1))
+        i -= 1
+    }
+    arena.wr8(bp + g_ed_cursor, ch & 255)
+    g_ed_len += 1
+    g_ed_cursor += 1
+    g_ed_dirty = 1
+    _ed_recalc_pos()
+    return 0
+}
+
+@no_alloc
+fn ed_backspace() -> i64 {
+    if g_ed_cursor <= 0 { return 0 }
+    bp = ed_ptr()
+    i = g_ed_cursor - 1
+    loop i + 1 < g_ed_len {
+        arena.wr8(bp + i, arena.rd8(bp + i + 1))
+        i += 1
+    }
+    g_ed_len -= 1
+    g_ed_cursor -= 1
+    g_ed_dirty = 1
+    _ed_recalc_pos()
+    return 0
+}
+
+@no_alloc
+fn ed_move_left() -> i64 {
+    if g_ed_cursor > 0 { g_ed_cursor -= 1 }
+    _ed_recalc_pos()
+    return 0
+}
+
+@no_alloc
+fn ed_move_right() -> i64 {
+    if g_ed_cursor < g_ed_len { g_ed_cursor += 1 }
+    _ed_recalc_pos()
+    return 0
+}
+
+@no_alloc
+fn ed_move_up() -> i64 {
+    bp = ed_ptr()
+    pos = g_ed_cursor
+    ls = pos
+    loop ls > 0 and arena.rd8(bp + ls - 1) != 10 { ls -= 1 }
+    if ls == 0 { return 0 }
+    col = pos - ls
+    ps = ls - 1
+    loop ps > 0 and arena.rd8(bp + ps - 1) != 10 { ps -= 1 }
+    plen = (ls - 1) - ps
+    if col > plen { col = plen }
+    g_ed_cursor = ps + col
+    _ed_recalc_pos()
+    if g_ed_cur_line - 1 < g_ed_scroll { g_ed_scroll = g_ed_cur_line - 1 }
+    return 0
+}
+
+@no_alloc
+fn ed_move_down() -> i64 {
+    bp = ed_ptr()
+    pos = g_ed_cursor
+    ls = pos
+    loop ls > 0 and arena.rd8(bp + ls - 1) != 10 { ls -= 1 }
+    col = pos - ls
+    le = pos
+    loop le < g_ed_len and arena.rd8(bp + le) != 10 { le += 1 }
+    if le >= g_ed_len { return 0 }
+    ns = le + 1
+    ne = ns
+    loop ne < g_ed_len and arena.rd8(bp + ne) != 10 { ne += 1 }
+    nlen = ne - ns
+    if col > nlen { col = nlen }
+    g_ed_cursor = ns + col
+    _ed_recalc_pos()
+    return 0
+}

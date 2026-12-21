@@ -1,0 +1,12 @@
+# StrataComander M2 configuration — external app shortcuts & STRATA toolchain path
+
+[strata]
+bin = "/home/user/Strata/build/strata"
+
+[tools]
+editor = "nano"
+terminal = "foot"
+git_log = "git log --oneline -20"
+disk_usage = "du -sh *"
+hex_view = "od -tx1 -tc"
+dev_status = "/home/user/Strata/build/strata dev status"
