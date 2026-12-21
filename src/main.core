@@ -247,6 +247,8 @@ fn _run_wayland_loop(w: i64, h: i64) -> i64 {
         if wayland.take_click() == 1 {
             mres = ui_shell.ui_handle_click(wayland.click_x(), wayland.click_y(), time.monotonic_ms())
             if mres == 2 { wayland.request_close() }
+            if mres == 3 { wayland.send_set_minimized(fd, 10) }
+            if mres == 4 { wayland.toggle_maximize(fd, 10) }
             if mres == 1 { dirty = 1 }
         }
     }
@@ -255,8 +257,8 @@ fn _run_wayland_loop(w: i64, h: i64) -> i64 {
     return 0
 }
 
-w = 1600
-h = 900
+w = 1280
+h = 720
 scale = 1
 dump_ppm = 0
 dump_idx = -1
@@ -535,14 +537,14 @@ if self_test_mouse == 1 {
     ui_shell.ui_handle_click(fb.fb_w() - 60, fb.fb_h() - 54, 2500)
     ok_ed_close = 0
     if ui_shell.ui_get_state(3) == 0 { ok_ed_close = 1 }
-    # 4. Click Ctrl+Q View top pill -> toggles inspector off
+    # 4. Click Ctrl+Q View top pill (shifted left by window controls [_][+][X] = 100px) -> toggles inspector off
     ui_shell.render_frame()
-    ui_shell.ui_handle_click(fb.fb_w() - 150, 22, 3000)
+    ui_shell.ui_handle_click(fb.fb_w() - 250, 22, 3000)
     ok_insp = 0
     if ui_shell.ui_get_state(1) == 0 { ok_insp = 1 }
     # 5. Click Ctrl+P Palette pill -> opens, then click outside -> closes
     ui_shell.render_frame()
-    ui_shell.ui_handle_click(fb.fb_w() - 280, 22, 3500)
+    ui_shell.ui_handle_click(fb.fb_w() - 380, 22, 3500)
     ok_pal_open = 0
     if ui_shell.ui_get_state(2) == 1 { ok_pal_open = 1 }
     ui_shell.render_frame()
