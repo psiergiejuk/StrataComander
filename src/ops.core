@@ -9,7 +9,7 @@ import vfs
 
 buf _ops_src[1024]
 buf _ops_dst[1024]
-buf _ops_io[8192]
+buf _ops_io[262144]
 buf _ops_out[16384]
 buf _ops_title[128]
 buf _ops_cfg[8192]
@@ -76,7 +76,7 @@ var _ops_tc_len0, _ops_tc_len1, _ops_tc_len2, _ops_tc_len3, _ops_tc_len4, _ops_t
 }
 
 @no_alloc fn _ops_ptr_io() -> i64 {
-    s = _ops_io[0..8192]
+    s = _ops_io[0..262144]
     return sys.slice_ptr(s)
 }
 
@@ -184,14 +184,104 @@ fn _set_out_msg(s: []u8, rc: i64) {
 }
 
 @no_alloc
+fn ops_set_notice(title: []u8, msg: []u8, rc: i64) {
+    _set_title(title)
+    _set_out_msg(msg, rc)
+}
+
+@no_alloc
 fn _base_name_len(ptr: i64, n: i64) -> i64 {
     i = n
     loop i > 0 and arena.rd8(ptr + i - 1) != 47 { i -= 1 }
     return i
 }
 
+var g_ops_last_copy_bytes: i64
+
+@no_alloc
+fn _ops_cstr_eq_mem(a: i64, b: i64) -> i64 {
+    i = 0
+    loop i < 1020 {
+        ca = arena.rd8(a + i)
+        cb = arena.rd8(b + i)
+        if ca != cb { return 0 }
+        if ca == 0 { return 1 }
+        i += 1
+    }
+    return 0
+}
+
+@no_alloc
+fn _ops_set_copy_ok_msg(bytes: i64) {
+    op = _ops_ptr_out()
+    msg = "Copied file: "
+    pos = 0
+    for i in 0..msg.len {
+        arena.wr8(op + pos, msg[i])
+        pos += 1
+    }
+    # Format byte count (and MB when >= 1 MiB)
+    tmp = _ops_ptr_dst()
+    if bytes == 0 {
+        arena.wr8(op + pos, 48)
+        pos += 1
+    } else {
+        v = bytes
+        dn = 0
+        loop v > 0 and dn < 24 {
+            arena.wr8(tmp + dn, 48 + (v % 10))
+            v = v / 10
+            dn += 1
+        }
+        loop dn > 0 {
+            dn -= 1
+            arena.wr8(op + pos, arena.rd8(tmp + dn))
+            pos += 1
+        }
+    }
+    suf = " bytes"
+    for j in 0..suf.len {
+        arena.wr8(op + pos, suf[j])
+        pos += 1
+    }
+    if bytes >= 1048576 {
+        mb = bytes / 1048576
+        p2 = " ("
+        for k in 0..p2.len {
+            arena.wr8(op + pos, p2[k])
+            pos += 1
+        }
+        v2 = mb
+        dn2 = 0
+        loop v2 > 0 and dn2 < 16 {
+            arena.wr8(tmp + dn2, 48 + (v2 % 10))
+            v2 = v2 / 10
+            dn2 += 1
+        }
+        loop dn2 > 0 {
+            dn2 -= 1
+            arena.wr8(op + pos, arena.rd8(tmp + dn2))
+            pos += 1
+        }
+        s2 = " MB)"
+        for k in 0..s2.len {
+            arena.wr8(op + pos, s2[k])
+            pos += 1
+        }
+    }
+    arena.wr8(op + pos, 10)
+    pos += 1
+    arena.wr8(op + pos, 0)
+    g_ops_out_len = pos
+    g_ops_rc = 0
+    g_ops_has_out = 1
+}
+
 @no_alloc
 fn ops_copy_file(src_ptr: i64, dst_ptr: i64) -> i64 {
+    g_ops_last_copy_bytes = 0
+    # Guard against truncating source file to 0 bytes when both panels show the same directory!
+    if _ops_cstr_eq_mem(src_ptr, dst_ptr) == 1 { return -5 }
     in_fd = sys.open(src_ptr, 0, 0)
     if in_fd < 0 { return -1 }
     # O_WRONLY | O_CREAT | O_TRUNC = 577, mode 0644 = 420
@@ -202,8 +292,10 @@ fn ops_copy_file(src_ptr: i64, dst_ptr: i64) -> i64 {
     }
     bp = _ops_ptr_io()
     rc = 0
+    tot = 0
     loop 1 == 1 {
-        nr = sys.read(in_fd, bp, 8192)
+        nr = sys.read(in_fd, bp, 262144)
+        if nr == -4 { continue }
         if nr == 0 { break }
         if nr < 0 {
             rc = -3
@@ -212,6 +304,7 @@ fn ops_copy_file(src_ptr: i64, dst_ptr: i64) -> i64 {
         off = 0
         loop off < nr {
             nw = sys.write(out_fd, bp + off, nr - off)
+            if nw == -4 { continue }
             if nw <= 0 {
                 rc = -4
                 break
@@ -219,9 +312,11 @@ fn ops_copy_file(src_ptr: i64, dst_ptr: i64) -> i64 {
             off += nw
         }
         if rc != 0 { break }
+        tot += nr
     }
     sys.close(in_fd)
     sys.close(out_fd)
+    g_ops_last_copy_bytes = tot
     return rc
 }
 
@@ -299,14 +394,27 @@ fn ops_do_pane_op(op_kind: i64, src_pane: i64, dst_pane: i64) -> i64 {
     if sl <= 0 { return -1 }
     knd = vfs.v_eget(src_pane, cur, 2)
     if op_kind == 5 {
+        if knd == 1 {
+            _set_title("F5 Copy")
+            _set_out_msg("Refused: cannot copy a directory directly (enter directory to copy files).\n", -6)
+            return -6
+        }
         _build_dst_same_name(dst_pane, sp, sl, dp)
         rc = ops_copy_file(sp, dp)
         vfs.v_refresh(dst_pane)
         _set_title("F5 Copy")
         if rc == 0 {
-            _set_out_msg("Copied file to opposite panel.\n", 0)
+            _ops_set_copy_ok_msg(g_ops_last_copy_bytes)
+        } else if rc == -5 {
+            _set_out_msg("Refused: source and destination are the same path (prevented truncation).\n", rc)
+        } else if rc == -4 {
+            _set_out_msg("Copy write failed (disk full / ENOSPC or read-only destination).\n", rc)
+        } else if rc == -3 {
+            _set_out_msg("Copy read failed (I/O error on source file).\n", rc)
+        } else if rc == -2 {
+            _set_out_msg("Copy failed: cannot create destination file (permission denied?).\n", rc)
         } else {
-            _set_out_msg("Copy failed (directories/unreadable files are skipped).\n", rc)
+            _set_out_msg("Copy failed: cannot open source file.\n", rc)
         }
         return rc
     }

@@ -16,6 +16,161 @@ import vfs
 buf _ui_hex[16]
 buf _ui_hits[12288]
 var g_ui_hex_init, g_active_pane, g_show_inspector, g_show_palette, g_view_mode, g_show_console: i64
+buf _goto_buf[512]
+buf _goto_exp[1024]
+buf _goto_env[8192]
+var g_goto_len, g_goto_pane: i64
+
+@no_alloc
+fn _goto_ptr() -> i64 {
+    s = _goto_buf[0..512]
+    return sys.slice_ptr(s)
+}
+
+@no_alloc
+fn ui_goto_open(pane: i64) -> i64 {
+    g_goto_pane = pane
+    g_active_pane = pane
+    pl = vfs.v_path_len(pane)
+    pp = vfs.v_path_ptr(pane)
+    if pl > 480 { pl = 480 }
+    gp = _goto_ptr()
+    for i in 0..pl { arena.wr8(gp + i, arena.rd8(pp + i)) }
+    arena.wr8(gp + pl, 0)
+    g_goto_len = pl
+    g_view_mode = 3
+    return 0
+}
+
+@no_alloc
+fn ui_goto_clear() -> i64 {
+    g_goto_len = 0
+    arena.wr8(_goto_ptr(), 0)
+    return 0
+}
+
+@no_alloc
+fn ui_goto_ch(ch: i64) -> i64 {
+    if ch < 32 or ch > 126 { return 0 }
+    if g_goto_len >= 480 { return 0 }
+    gp = _goto_ptr()
+    arena.wr8(gp + g_goto_len, ch)
+    g_goto_len += 1
+    arena.wr8(gp + g_goto_len, 0)
+    return 1
+}
+
+@no_alloc
+fn ui_goto_backspace() -> i64 {
+    if g_goto_len <= 0 { return 0 }
+    g_goto_len -= 1
+    arena.wr8(_goto_ptr() + g_goto_len, 0)
+    return 1
+}
+
+@no_alloc
+fn _goto_find_home(dst: i64, cap: i64) -> i64 {
+    ep = sys.slice_ptr(_goto_env[0..8192])
+    ps = sys.slice_ptr(_goto_exp[0..1024])
+    pstr = "/proc/self/environ"
+    for i in 0..pstr.len { arena.wr8(ps + i, pstr[i]) }
+    arena.wr8(ps + pstr.len, 0)
+    fd = sys.open(ps, 0, 0)
+    if fd < 0 { return 0 }
+    n = sys.read(fd, ep, 8190)
+    sys.close(fd)
+    if n <= 0 { return 0 }
+    pos = 0
+    loop pos < n {
+        end = pos
+        loop end < n and arena.rd8(ep + end) != 0 { end += 1 }
+        if end - pos > 5 and arena.rd8(ep + pos) == 72 and arena.rd8(ep + pos + 1) == 79 and arena.rd8(ep + pos + 2) == 77 and arena.rd8(ep + pos + 3) == 69 and arena.rd8(ep + pos + 4) == 61 {
+            hl = end - pos - 5
+            if hl > cap - 1 { hl = cap - 1 }
+            for k in 0..hl { arena.wr8(dst + k, arena.rd8(ep + pos + 5 + k)) }
+            arena.wr8(dst + hl, 0)
+            return hl
+        }
+        pos = end + 1
+    }
+    return 0
+}
+
+@no_alloc
+fn ui_goto_submit() -> i64 {
+    gp = _goto_ptr()
+    gl = g_goto_len
+    # Trim trailing spaces
+    loop gl > 0 and arena.rd8(gp + gl - 1) == 32 { gl -= 1 }
+    if gl == 0 {
+        g_view_mode = 0
+        return 0
+    }
+    expsl = _goto_exp[0..1024]
+    xp = sys.slice_ptr(expsl)
+    xlen = 0
+    c0 = arena.rd8(gp)
+    if c0 == 126 {
+        # Expand ~ or ~/... using $HOME
+        hl = _goto_find_home(xp, 500)
+        xlen = hl
+        off = 1
+        if gl >= 2 and arena.rd8(gp + 1) == 47 { off = 2 }
+        if off < gl {
+            if xlen > 0 and arena.rd8(xp + xlen - 1) != 47 {
+                arena.wr8(xp + xlen, 47)
+                xlen += 1
+            }
+            for j in off..gl {
+                if xlen < 1000 {
+                    arena.wr8(xp + xlen, arena.rd8(gp + j))
+                    xlen += 1
+                }
+            }
+        }
+        arena.wr8(xp + xlen, 0)
+    } else if c0 == 47 {
+        for j in 0..gl { arena.wr8(xp + j, arena.rd8(gp + j)) }
+        xlen = gl
+        arena.wr8(xp + xlen, 0)
+    } else {
+        # Relative path against current panel directory
+        bp = vfs.v_path_ptr(g_goto_pane)
+        bl = vfs.v_path_len(g_goto_pane)
+        for i in 0..bl { arena.wr8(xp + i, arena.rd8(bp + i)) }
+        xlen = bl
+        if xlen > 0 and arena.rd8(xp + xlen - 1) != 47 {
+            arena.wr8(xp + xlen, 47)
+            xlen += 1
+        }
+        for j in 0..gl {
+            if xlen < 1000 {
+                arena.wr8(xp + xlen, arena.rd8(gp + j))
+                xlen += 1
+            }
+        }
+        arena.wr8(xp + xlen, 0)
+    }
+    # Normalize trailing slashes (except root "/")
+    loop xlen > 1 and arena.rd8(xp + xlen - 1) == 47 { xlen -= 1 }
+    arena.wr8(xp + xlen, 0)
+    # Verify directory exists via open(O_DIRECTORY = 65536) before switching panel
+    dfd = sys.open(xp, 65536, 0)
+    if dfd < 0 {
+        ops.ops_set_notice("F2 Go to path", "Directory does not exist or permission denied.\n", -1)
+        g_show_console = 1
+        g_view_mode = 0
+        return -1
+    }
+    sys.close(dfd)
+    vfs.v_set_path_ptr(g_goto_pane, xp, xlen)
+    vfs.v_pset(g_goto_pane, 1, 0)
+    vfs.v_pset(g_goto_pane, 2, 0)
+    vfs.v_refresh(g_goto_pane)
+    vfs.v_load_preview(g_goto_pane)
+    g_view_mode = 0
+    return 1
+}
 var g_hit_cnt, g_hover_x, g_hover_y, g_last_clk_ms, g_last_clk_pane, g_last_clk_idx: i64
 
 @no_alloc
@@ -322,8 +477,12 @@ fn _draw_panel(p: i64, x: i64, y: i64, w: i64, h: i64, sc: i64) {
     fb.fb_hline(x + 1, y + tab_h, w - 2, theme.c_border())
 
     cy = y + tab_h + 1
-    fb.fb_fill_rect(x + 1, cy, w - 2, crumb_h, theme.c_header())
+    cbg = theme.c_header()
+    if _is_hovered(x + 1, cy, w - 2, crumb_h) == 1 { cbg = theme.c_accent_bg() }
+    fb.fb_fill_rect(x + 1, cy, w - 2, crumb_h, cbg)
+    _hit_add(x + 1, cy, w - 2, crumb_h, 25, p)
     fb.fb_draw_mem(x + pad, cy + (crumb_h - 16 * sc) / 2, vfs.v_path_ptr(p), vfs.v_path_len(p), theme.c_dir(), sc)
+    fb.fb_draw_str(x + w - 42 * sc, cy + (crumb_h - 16 * sc) / 2, "[cd]", theme.c_text_muted(), sc)
     fb.fb_hline(x + 1, cy + crumb_h, w - 2, theme.c_border())
 
     hy = cy + crumb_h + 1
@@ -426,7 +585,9 @@ fn _draw_inspector(x: i64, y: i64, w: i64, h: i64, sc: i64) {
     hdr_h = 28 * sc
     sub_h = 28 * sc
     fb.fb_fill_rect(x + 1, y + 1, w - 2, hdr_h, theme.c_tab_active())
-    fb.fb_draw_str(x + pad, y + (hdr_h - 16 * sc) / 2, "QUICK-VIEW INSPECTOR", theme.c_text(), sc)
+    fb.fb_fill_rect(x + 1, y + 1, w - 2, 2 * sc, theme.c_accent())
+    fb.fb_draw_str(x + pad, y + (hdr_h - 16 * sc) / 2, "QUICK-VIEW  [Shift+Enter | Esc]", theme.c_accent(), sc)
+    _draw_pill_hit(x + w - 36 * sc, y + 4 * sc, hdr_h - 8 * sc, "X", theme.c_key_bg(), theme.c_text_dim(), theme.c_border(), sc, 78, 0)
     fb.fb_hline(x + 1, y + hdr_h, w - 2, theme.c_border())
 
     p = g_active_pane
@@ -926,6 +1087,44 @@ fn _draw_tools_overlay(fw: i64, fh: i64, sc: i64) {
 }
 
 @no_alloc
+fn _draw_goto_overlay(fw: i64, fh: i64, sc: i64) {
+    pw = 660 * sc
+    ph = 136 * sc
+    if pw > fw - 40 * sc { pw = fw - 40 * sc }
+    px = (fw - pw) / 2
+    py = fh / 3
+    fb.fb_fill_rect(px - 6 * sc, py - 6 * sc, pw + 12 * sc, ph + 12 * sc, theme.c_overlay())
+    fb.fb_fill_rect(px, py, pw, ph, theme.c_palette())
+    fb.fb_stroke_rect(px, py, pw, ph, theme.c_border_active())
+    _hit_add(px, py, pw, ph, 75, 0)
+    pad = 16 * sc
+    fb.fb_fill_rect(px + 1, py + 1, pw - 2, 34 * sc, theme.c_tab_active())
+    t_lbl = "GO TO PATH  (LEFT PANEL)"
+    if g_goto_pane == 1 { t_lbl = "GO TO PATH  (RIGHT PANEL)" }
+    fb.fb_draw_str(px + pad, py + 9 * sc, t_lbl, theme.c_accent(), sc)
+    fb.fb_draw_str(px + pw - 90 * sc, py + 9 * sc, "F2 / cd", theme.c_text_muted(), sc)
+    fb.fb_hline(px + 1, py + 35 * sc, pw - 2, theme.c_border())
+
+    ibx = px + pad
+    iby = py + 50 * sc
+    ibw = pw - pad * 2
+    ibh = 34 * sc
+    fb.fb_fill_rect(ibx, iby, ibw, ibh, theme.c_bg())
+    fb.fb_stroke_rect(ibx, iby, ibw, ibh, theme.c_border_active())
+    # Show tail of path if longer than input box
+    max_ch = (ibw - 24 * sc) / (8 * sc)
+    start = 0
+    if g_goto_len > max_ch { start = g_goto_len - max_ch }
+    vis_l = g_goto_len - start
+    tx = fb.fb_draw_mem(ibx + 10 * sc, iby + 9 * sc, _goto_ptr() + start, vis_l, theme.c_text(), sc)
+    fb.fb_fill_rect(tx + 2 * sc, iby + 8 * sc, 2 * sc, 18 * sc, theme.c_accent())
+
+    fb.fb_draw_str(px + pad, py + ph - 32 * sc, "Enter Jump  |  ~ Home  |  .. Parent  |  Esc Cancel", theme.c_text_dim(), sc)
+    _draw_pill_hit(px + pw - 148 * sc, py + ph - 36 * sc, 24 * sc, "Go", theme.c_accent_bg(), theme.c_ok(), theme.c_border_active(), sc, 76, 0)
+    _draw_pill_hit(px + pw - 90 * sc, py + ph - 36 * sc, 24 * sc, "Cancel", theme.c_key_bg(), theme.c_text_dim(), theme.c_border(), sc, 77, 0)
+}
+
+@no_alloc
 fn render_frame() -> i64 {
     _hit_clear()
     fw = fb.fb_w()
@@ -1011,16 +1210,20 @@ fn render_frame() -> i64 {
             main_h = wh - con_h - gap
             _draw_console_panel(gap, wy + main_h + gap, usable_w, con_h, sc)
         }
-        if g_show_inspector == 1 and fw >= 1100 {
-            ins_w = usable_w / 3
-            pane_w = (usable_w - ins_w - gap * 2) / 2
-            _draw_panel(0, gap, wy, pane_w, main_h, sc)
-            _draw_panel(1, gap + pane_w + gap, wy, pane_w, main_h, sc)
-            _draw_inspector(gap + (pane_w + gap) * 2, wy, usable_w - (pane_w + gap) * 2, main_h, sc)
+        pane_w = (usable_w - gap) / 2
+        other_w = usable_w - pane_w - gap
+        if g_show_inspector == 1 {
+            # Quick-View replaces the opposite panel (never a cramped 3rd column!)
+            if g_active_pane == 0 {
+                _draw_panel(0, gap, wy, pane_w, main_h, sc)
+                _draw_inspector(gap + pane_w + gap, wy, other_w, main_h, sc)
+            } else {
+                _draw_inspector(gap, wy, pane_w, main_h, sc)
+                _draw_panel(1, gap + pane_w + gap, wy, other_w, main_h, sc)
+            }
         } else {
-            pane_w = (usable_w - gap) / 2
             _draw_panel(0, gap, wy, pane_w, main_h, sc)
-            _draw_panel(1, gap + pane_w + gap, wy, usable_w - pane_w - gap, main_h, sc)
+            _draw_panel(1, gap + pane_w + gap, wy, other_w, main_h, sc)
         }
     }
 
@@ -1039,6 +1242,7 @@ fn render_frame() -> i64 {
         if fi == 6 { kl = "Tab Pane" }
         bx += _draw_pill_hit(bx, by + 5 * sc, bot_h - 10 * sc, kl, theme.c_key_bg(), theme.c_text_dim(), theme.c_border(), sc, 10 + fi, fi) + 6 * sc
     }
+    bx += _draw_pill_hit(bx, by + 5 * sc, bot_h - 10 * sc, "F2 Go", theme.c_accent_bg(), theme.c_dir(), theme.c_border(), sc, 18, 0) + 6 * sc
     fb.fb_draw_str(fw - 188 * sc, by + 9 * sc, "zero-libc | zero-heap", theme.c_text_muted(), sc)
 
     if g_show_palette == 1 {
@@ -1046,6 +1250,9 @@ fn render_frame() -> i64 {
     }
     if g_view_mode == 2 {
         _draw_tools_overlay(fw, fh, sc)
+    }
+    if g_view_mode == 3 {
+        _draw_goto_overlay(fw, fh, sc)
     }
     return 0
 }
@@ -1106,6 +1313,17 @@ fn ui_handle_click(mx: i64, my: i64, now_ms: i64) -> i64 {
         i -= 1
     }
     # Clicking outside an open modal dismisses it cleanly
+    if g_view_mode == 3 {
+        if found_act == 76 {
+            ui_goto_submit()
+            return 1
+        }
+        if found_act == 77 or found_act != 75 {
+            g_view_mode = 0
+            return 1
+        }
+        return 0
+    }
     if g_view_mode == 2 {
         if found_act >= 61 and found_act <= 68 {
             ops.ops_set_tool_sel(found_arg)
@@ -1172,6 +1390,10 @@ fn ui_handle_click(mx: i64, my: i64, now_ms: i64) -> i64 {
         ops.ops_proc_cmd("detach")
         return 1
     }
+    if found_act == 78 {
+        g_show_inspector = 0
+        return 1
+    }
     if found_act == 90 { return 3 }
     if found_act == 91 { return 4 }
     if found_act == 92 { return 2 }
@@ -1223,6 +1445,14 @@ fn ui_handle_click(mx: i64, my: i64, now_ms: i64) -> i64 {
     }
     if found_act == 17 {
         return 2
+    }
+    if found_act == 18 {
+        ui_goto_open(g_active_pane)
+        return 1
+    }
+    if found_act == 25 {
+        ui_goto_open(found_arg)
+        return 1
     }
     if found_act == 40 {
         g_show_console = 0
