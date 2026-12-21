@@ -1,0 +1,1039 @@
+//! StrataComander M2 file ops (F5-F8), strcomander.toml config loader,
+//! captured command runner (pipe+fork+dup2+execve+wait4), and detached launcher.
+//! Zero libc, zero heap.
+
+import std.arena
+import std.atomic
+import std.sys
+import vfs
+
+buf _ops_src[1024]
+buf _ops_dst[1024]
+buf _ops_io[8192]
+buf _ops_out[16384]
+buf _ops_title[128]
+buf _ops_cfg[8192]
+buf _ops_strata_bin[512]
+buf _ops_tool_names[512]
+buf _ops_tool_cmds[2048]
+buf _ops_tmp[512]
+buf _ops_argv[64]
+buf _ops_envp[32]
+buf _ops_pipe[16]
+buf _ops_status[16]
+buf _ops_sh[16]
+buf _ops_dashc[8]
+buf _ops_a1[64]
+buf _ops_a2[64]
+buf _ops_a3[512]
+buf _ops_a4[64]
+buf _ops_env0[64]
+buf _ops_env1[64]
+
+var g_ops_out_len, g_ops_title_len, g_ops_rc, g_ops_has_out: i64
+var g_ops_bin_len, g_ops_tool_cnt, g_ops_tool_sel, g_ops_cfg_loaded: i64
+var _ops_tn_len0, _ops_tn_len1, _ops_tn_len2, _ops_tn_len3, _ops_tn_len4, _ops_tn_len5, _ops_tn_len6, _ops_tn_len7: i64
+var _ops_tc_len0, _ops_tc_len1, _ops_tc_len2, _ops_tc_len3, _ops_tc_len4, _ops_tc_len5, _ops_tc_len6, _ops_tc_len7: i64
+
+@no_alloc fn _wr32_ops(addr: i64, v: i64) {
+    arena.wr8(addr, v & 255)
+    arena.wr8(addr + 1, (v >> 8) & 255)
+    arena.wr8(addr + 2, (v >> 16) & 255)
+    arena.wr8(addr + 3, (v >> 24) & 255)
+}
+
+@no_alloc fn _rd32_ops(addr: i64) -> i64 {
+    return arena.rd8(addr) | (arena.rd8(addr + 1) << 8) | (arena.rd8(addr + 2) << 16) | (arena.rd8(addr + 3) << 24)
+}
+
+@no_alloc fn _wr64_ops(addr: i64, v: i64) {
+    atomic.store(addr, v)
+}
+
+@no_alloc fn _ops_ptr_out() -> i64 {
+    s = _ops_out[0..16384]
+    return sys.slice_ptr(s)
+}
+
+@no_alloc fn _ops_ptr_title() -> i64 {
+    s = _ops_title[0..128]
+    return sys.slice_ptr(s)
+}
+
+@no_alloc fn _ops_ptr_bin() -> i64 {
+    s = _ops_strata_bin[0..512]
+    return sys.slice_ptr(s)
+}
+
+@no_alloc fn _ops_ptr_src() -> i64 {
+    s = _ops_src[0..1024]
+    return sys.slice_ptr(s)
+}
+
+@no_alloc fn _ops_ptr_dst() -> i64 {
+    s = _ops_dst[0..1024]
+    return sys.slice_ptr(s)
+}
+
+@no_alloc fn _ops_ptr_io() -> i64 {
+    s = _ops_io[0..8192]
+    return sys.slice_ptr(s)
+}
+
+@no_alloc fn _ops_ptr_cfg() -> i64 {
+    s = _ops_cfg[0..8192]
+    return sys.slice_ptr(s)
+}
+
+@no_alloc fn _ops_ptr_tn(i: i64) -> i64 {
+    s = _ops_tool_names[0..512]
+    return sys.slice_ptr(s) + i * 64
+}
+
+@no_alloc fn _ops_ptr_tc(i: i64) -> i64 {
+    s = _ops_tool_cmds[0..2048]
+    return sys.slice_ptr(s) + i * 256
+}
+
+@no_alloc fn ops_out_ptr() -> i64 = _ops_ptr_out()
+@no_alloc fn ops_out_len() -> i64 = g_ops_out_len
+@no_alloc fn ops_title_ptr() -> i64 = _ops_ptr_title()
+@no_alloc fn ops_title_len() -> i64 = g_ops_title_len
+@no_alloc fn ops_rc() -> i64 = g_ops_rc
+@no_alloc fn ops_has_out() -> i64 = g_ops_has_out
+@no_alloc fn ops_tool_count() -> i64 = g_ops_tool_cnt
+@no_alloc fn ops_tool_sel() -> i64 = g_ops_tool_sel
+@no_alloc fn ops_set_tool_sel(idx: i64) -> i64 {
+    if idx >= 0 and idx < g_ops_tool_cnt { g_ops_tool_sel = idx }
+    return g_ops_tool_sel
+}
+@no_alloc fn ops_strata_bin_ptr() -> i64 = _ops_ptr_bin()
+@no_alloc fn ops_strata_bin_len() -> i64 = g_ops_bin_len
+@no_alloc fn ops_tool_name_ptr(i: i64) -> i64 = _ops_ptr_tn(i)
+@no_alloc fn ops_tool_cmd_ptr(i: i64) -> i64 = _ops_ptr_tc(i)
+
+@no_alloc
+fn ops_tool_name_len(i: i64) -> i64 {
+    if i == 0 { return _ops_tn_len0 }
+    if i == 1 { return _ops_tn_len1 }
+    if i == 2 { return _ops_tn_len2 }
+    if i == 3 { return _ops_tn_len3 }
+    if i == 4 { return _ops_tn_len4 }
+    if i == 5 { return _ops_tn_len5 }
+    if i == 6 { return _ops_tn_len6 }
+    if i == 7 { return _ops_tn_len7 }
+    return 0
+}
+
+@no_alloc
+fn ops_tool_cmd_len(i: i64) -> i64 {
+    if i == 0 { return _ops_tc_len0 }
+    if i == 1 { return _ops_tc_len1 }
+    if i == 2 { return _ops_tc_len2 }
+    if i == 3 { return _ops_tc_len3 }
+    if i == 4 { return _ops_tc_len4 }
+    if i == 5 { return _ops_tc_len5 }
+    if i == 6 { return _ops_tc_len6 }
+    if i == 7 { return _ops_tc_len7 }
+    return 0
+}
+
+@no_alloc
+fn _set_tn_len(i: i64, n: i64) {
+    if i == 0 { _ops_tn_len0 = n }
+    if i == 1 { _ops_tn_len1 = n }
+    if i == 2 { _ops_tn_len2 = n }
+    if i == 3 { _ops_tn_len3 = n }
+    if i == 4 { _ops_tn_len4 = n }
+    if i == 5 { _ops_tn_len5 = n }
+    if i == 6 { _ops_tn_len6 = n }
+    if i == 7 { _ops_tn_len7 = n }
+}
+
+@no_alloc
+fn _set_tc_len(i: i64, n: i64) {
+    if i == 0 { _ops_tc_len0 = n }
+    if i == 1 { _ops_tc_len1 = n }
+    if i == 2 { _ops_tc_len2 = n }
+    if i == 3 { _ops_tc_len3 = n }
+    if i == 4 { _ops_tc_len4 = n }
+    if i == 5 { _ops_tc_len5 = n }
+    if i == 6 { _ops_tc_len6 = n }
+    if i == 7 { _ops_tc_len7 = n }
+}
+
+@no_alloc
+fn _copy_str_c(dst: i64, s: []u8, max_n: i64) -> i64 {
+    m = s.len
+    if m >= max_n { m = max_n - 1 }
+    for i in 0..m { arena.wr8(dst + i, s[i]) }
+    arena.wr8(dst + m, 0)
+    return m
+}
+
+@no_alloc
+fn _set_title(s: []u8) {
+    g_ops_title_len = _copy_str_c(_ops_ptr_title(), s, 128)
+}
+
+@no_alloc
+fn _set_out_msg(s: []u8, rc: i64) {
+    g_ops_out_len = _copy_str_c(_ops_ptr_out(), s, 16384)
+    g_ops_rc = rc
+    g_ops_has_out = 1
+}
+
+@no_alloc
+fn _base_name_len(ptr: i64, n: i64) -> i64 {
+    i = n
+    loop i > 0 and arena.rd8(ptr + i - 1) != 47 { i -= 1 }
+    return i
+}
+
+@no_alloc
+fn ops_copy_file(src_ptr: i64, dst_ptr: i64) -> i64 {
+    in_fd = sys.open(src_ptr, 0, 0)
+    if in_fd < 0 { return -1 }
+    # O_WRONLY | O_CREAT | O_TRUNC = 577, mode 0644 = 420
+    out_fd = sys.open(dst_ptr, 577, 420)
+    if out_fd < 0 {
+        sys.close(in_fd)
+        return -2
+    }
+    bp = _ops_ptr_io()
+    rc = 0
+    loop 1 == 1 {
+        nr = sys.read(in_fd, bp, 8192)
+        if nr == 0 { break }
+        if nr < 0 {
+            rc = -3
+            break
+        }
+        off = 0
+        loop off < nr {
+            nw = sys.write(out_fd, bp + off, nr - off)
+            if nw <= 0 {
+                rc = -4
+                break
+            }
+            off += nw
+        }
+        if rc != 0 { break }
+    }
+    sys.close(in_fd)
+    sys.close(out_fd)
+    return rc
+}
+
+@no_alloc
+fn ops_move_path(src_ptr: i64, dst_ptr: i64) -> i64 {
+    rc = sys.rename(src_ptr, dst_ptr)
+    if rc == 0 { return 0 }
+    # Fallback across filesystems: copy + unlink
+    crc = ops_copy_file(src_ptr, dst_ptr)
+    if crc != 0 { return crc }
+    return sys.unlink(src_ptr)
+}
+
+@no_alloc
+fn ops_mkdir(path_ptr: i64) -> i64 {
+    return sys.mkdir(path_ptr, 493)
+}
+
+@no_alloc
+fn ops_delete_path(path_ptr: i64, is_dir: i64) -> i64 {
+    if is_dir == 1 { return sys.rmdir(path_ptr) }
+    return sys.unlink(path_ptr)
+}
+
+@no_alloc
+fn _build_dst_same_name(dst_pane: i64, src_ptr: i64, src_len: i64, out_ptr: i64) -> i64 {
+    dp = vfs.v_path_ptr(dst_pane)
+    dl = vfs.v_path_len(dst_pane)
+    for i in 0..dl { arena.wr8(out_ptr + i, arena.rd8(dp + i)) }
+    pos = dl
+    if pos > 0 and arena.rd8(out_ptr + pos - 1) != 47 {
+        arena.wr8(out_ptr + pos, 47)
+        pos += 1
+    }
+    bs = _base_name_len(src_ptr, src_len)
+    for j in bs..src_len {
+        if pos < 1020 {
+            arena.wr8(out_ptr + pos, arena.rd8(src_ptr + j))
+            pos += 1
+        }
+    }
+    arena.wr8(out_ptr + pos, 0)
+    return pos
+}
+
+@no_alloc
+fn ops_do_pane_op(op_kind: i64, src_pane: i64, dst_pane: i64) -> i64 {
+    cur = vfs.v_pget(src_pane, 1)
+    sp = _ops_ptr_src()
+    dp = _ops_ptr_dst()
+    if op_kind == 7 {
+        pp = vfs.v_path_ptr(src_pane)
+        pl = vfs.v_path_len(src_pane)
+        for i in 0..pl { arena.wr8(dp + i, arena.rd8(pp + i)) }
+        pos = pl
+        if pos > 0 and arena.rd8(dp + pos - 1) != 47 {
+            arena.wr8(dp + pos, 47)
+            pos += 1
+        }
+        nm = "new_dir"
+        for j in 0..nm.len { arena.wr8(dp + pos + j, nm[j]) }
+        pos += nm.len
+        arena.wr8(dp + pos, 0)
+        rc = ops_mkdir(dp)
+        vfs.v_refresh(src_pane)
+        _set_title("F7 Mkdir")
+        if rc == 0 {
+            _set_out_msg("Created directory: new_dir\n", 0)
+        } else {
+            _set_out_msg("mkdir failed (directory may already exist or permission denied)\n", rc)
+        }
+        return rc
+    }
+    sl = vfs.v_copy_child_path(src_pane, cur, sp, 1024)
+    if sl <= 0 { return -1 }
+    knd = vfs.v_eget(src_pane, cur, 2)
+    if op_kind == 5 {
+        _build_dst_same_name(dst_pane, sp, sl, dp)
+        rc = ops_copy_file(sp, dp)
+        vfs.v_refresh(dst_pane)
+        _set_title("F5 Copy")
+        if rc == 0 {
+            _set_out_msg("Copied file to opposite panel.\n", 0)
+        } else {
+            _set_out_msg("Copy failed (directories/unreadable files are skipped).\n", rc)
+        }
+        return rc
+    }
+    if op_kind == 6 {
+        _build_dst_same_name(dst_pane, sp, sl, dp)
+        rc = ops_move_path(sp, dp)
+        vfs.v_refresh(src_pane)
+        vfs.v_refresh(dst_pane)
+        _set_title("F6 Move")
+        if rc == 0 {
+            _set_out_msg("Moved entry to opposite panel.\n", 0)
+        } else {
+            _set_out_msg("Move failed.\n", rc)
+        }
+        return rc
+    }
+    if op_kind == 8 {
+        is_dir = 0
+        if knd == 1 { is_dir = 1 }
+        rc = ops_delete_path(sp, is_dir)
+        vfs.v_refresh(src_pane)
+        _set_title("F8 Delete")
+        if rc == 0 {
+            _set_out_msg("Deleted selected entry.\n", 0)
+        } else {
+            _set_out_msg("Delete failed (directories must be empty).\n", rc)
+        }
+        return rc
+    }
+    return -1
+}
+
+@no_alloc
+fn _eq_span(ptr: i64, n: i64, lit: []u8) -> i64 {
+    if n != lit.len { return 0 }
+    for i in 0..n {
+        if arena.rd8(ptr + i) != lit[i] { return 0 }
+    }
+    return 1
+}
+
+@no_alloc
+fn _load_default_cfg() {
+    g_ops_bin_len = _copy_str_c(_ops_ptr_bin(), "/home/user/Strata/build/strata", 512)
+    g_ops_tool_cnt = 0
+    _set_tn_len(0, _copy_str_c(_ops_ptr_tn(0), "editor", 64))
+    _set_tc_len(0, _copy_str_c(_ops_ptr_tc(0), "nano", 256))
+    _set_tn_len(1, _copy_str_c(_ops_ptr_tn(1), "dev_status", 64))
+    _set_tc_len(1, _copy_str_c(_ops_ptr_tc(1), "/home/user/Strata/build/strata dev status", 256))
+    g_ops_tool_cnt = 2
+}
+
+@no_alloc
+fn ops_load_config() -> i64 {
+    if g_ops_cfg_loaded == 1 { return g_ops_tool_cnt }
+    g_ops_cfg_loaded = 1
+    _load_default_cfg()
+    tsl = _ops_tmp[0..512]
+    tp = sys.slice_ptr(tsl)
+    _copy_str_c(tp, "strcomander.toml", 512)
+    fd = sys.open(tp, 0, 0)
+    if fd < 0 { return g_ops_tool_cnt }
+    cp = _ops_ptr_cfg()
+    nr = sys.read(fd, cp, 8191)
+    sys.close(fd)
+    if nr <= 0 { return g_ops_tool_cnt }
+    arena.wr8(cp + nr, 0)
+    sec = 0
+    parsed_tools = 0
+    pos = 0
+    loop pos < nr {
+        ls = pos
+        loop pos < nr and arena.rd8(cp + pos) != 10 { pos += 1 }
+        le = pos
+        if pos < nr and arena.rd8(cp + pos) == 10 { pos += 1 }
+        loop ls < le and (arena.rd8(cp + ls) == 32 or arena.rd8(cp + ls) == 9) { ls += 1 }
+        loop le > ls and (arena.rd8(cp + le - 1) == 13 or arena.rd8(cp + le - 1) == 32 or arena.rd8(cp + le - 1) == 9) { le -= 1 }
+        if ls >= le or arena.rd8(cp + ls) == 35 { continue }
+        if arena.rd8(cp + ls) == 91 {
+            if _eq_span(cp + ls, le - ls, "[strata]") == 1 {
+                sec = 1
+            } else if _eq_span(cp + ls, le - ls, "[tools]") == 1 {
+                sec = 2
+            } else {
+                sec = 0
+            }
+            continue
+        }
+        eq = ls
+        loop eq < le and arena.rd8(cp + eq) != 61 { eq += 1 }
+        if eq >= le { continue }
+        ke = eq
+        loop ke > ls and (arena.rd8(cp + ke - 1) == 32 or arena.rd8(cp + ke - 1) == 9) { ke -= 1 }
+        vs = eq + 1
+        loop vs < le and (arena.rd8(cp + vs) == 32 or arena.rd8(cp + vs) == 9) { vs += 1 }
+        ve = le
+        if vs < ve and arena.rd8(cp + vs) == 34 {
+            vs += 1
+            if ve > vs and arena.rd8(cp + ve - 1) == 34 { ve -= 1 }
+        }
+        kl = ke - ls
+        vl = ve - vs
+        if sec == 1 and _eq_span(cp + ls, kl, "bin") == 1 and vl > 0 {
+            m = vl
+            if m > 510 { m = 510 }
+            bp = _ops_ptr_bin()
+            for j in 0..m { arena.wr8(bp + j, arena.rd8(cp + vs + j)) }
+            arena.wr8(bp + m, 0)
+            g_ops_bin_len = m
+        }
+        if sec == 2 and parsed_tools < 8 and kl > 0 and vl > 0 {
+            np = _ops_ptr_tn(parsed_tools)
+            nm = kl
+            if nm > 62 { nm = 62 }
+            for j in 0..nm { arena.wr8(np + j, arena.rd8(cp + ls + j)) }
+            arena.wr8(np + nm, 0)
+            _set_tn_len(parsed_tools, nm)
+            tcp = _ops_ptr_tc(parsed_tools)
+            cm = vl
+            if cm > 254 { cm = 254 }
+            for j in 0..cm { arena.wr8(tcp + j, arena.rd8(cp + vs + j)) }
+            arena.wr8(tcp + cm, 0)
+            _set_tc_len(parsed_tools, cm)
+            parsed_tools += 1
+        }
+    }
+    if parsed_tools > 0 { g_ops_tool_cnt = parsed_tools }
+    return g_ops_tool_cnt
+}
+
+@no_alloc
+fn _init_envp() -> i64 {
+    e0s = _ops_env0[0..64]
+    e0 = sys.slice_ptr(e0s)
+    e1s = _ops_env1[0..64]
+    e1 = sys.slice_ptr(e1s)
+    _copy_str_c(e0, "PATH=/usr/local/bin:/usr/bin:/bin", 64)
+    _copy_str_c(e1, "HOME=/home/user", 64)
+    eps = _ops_envp[0..32]
+    ep = sys.slice_ptr(eps)
+    _wr64_ops(ep, e0)
+    _wr64_ops(ep + 8, e1)
+    _wr64_ops(ep + 16, 0)
+    return ep
+}
+
+@no_alloc
+fn ops_run_capture(bin_ptr: i64, a1: i64, a2: i64, a3: i64, a4: i64) -> i64 {
+    psl = _ops_pipe[0..16]
+    pp = sys.slice_ptr(psl)
+    if sys.pipe(pp) != 0 {
+        _set_out_msg("error: pipe() failed\n", -1)
+        return -1
+    }
+    rd_fd = _rd32_ops(pp)
+    wr_fd = _rd32_ops(pp + 4)
+    pid = sys.fork()
+    if pid < 0 {
+        sys.close(rd_fd)
+        sys.close(wr_fd)
+        _set_out_msg("error: fork() failed\n", -1)
+        return -1
+    }
+    if pid == 0 {
+        sys.close(rd_fd)
+        sys.dup2(wr_fd, 1)
+        sys.dup2(wr_fd, 2)
+        sys.close(wr_fd)
+        avsl = _ops_argv[0..64]
+        av = sys.slice_ptr(avsl)
+        idx = 0
+        _wr64_ops(av + idx * 8, bin_ptr)
+        idx += 1
+        if a1 != 0 { _wr64_ops(av + idx * 8, a1) }
+        if a1 != 0 { idx += 1 }
+        if a2 != 0 { _wr64_ops(av + idx * 8, a2) }
+        if a2 != 0 { idx += 1 }
+        if a3 != 0 { _wr64_ops(av + idx * 8, a3) }
+        if a3 != 0 { idx += 1 }
+        if a4 != 0 { _wr64_ops(av + idx * 8, a4) }
+        if a4 != 0 { idx += 1 }
+        _wr64_ops(av + idx * 8, 0)
+        ep = _init_envp()
+        sys.execve(bin_ptr, av, ep)
+        exit(127)
+    }
+    sys.close(wr_fd)
+    op = _ops_ptr_out()
+    tot = 0
+    loop tot < 16380 {
+        nr = sys.read(rd_fd, op + tot, 16380 - tot)
+        if nr <= 0 { break }
+        tot += nr
+    }
+    sys.close(rd_fd)
+    arena.wr8(op + tot, 0)
+    g_ops_out_len = tot
+    ssl = _ops_status[0..16]
+    sp = sys.slice_ptr(ssl)
+    _wr32_ops(sp, 0)
+    sys.wait4(pid, sp, 0, 0)
+    st = _rd32_ops(sp)
+    rc = (st >> 8) & 255
+    g_ops_rc = rc
+    g_ops_has_out = 1
+    return rc
+}
+
+@no_alloc
+fn _join_entry_path(dir_ptr: i64, dir_len: i64, name: []u8, dst: i64) -> i64 {
+    for i in 0..dir_len { arena.wr8(dst + i, arena.rd8(dir_ptr + i)) }
+    pos = dir_len
+    if pos > 0 and arena.rd8(dst + pos - 1) != 47 {
+        arena.wr8(dst + pos, 47)
+        pos += 1
+    }
+    for j in 0..name.len {
+        arena.wr8(dst + pos + j, name[j])
+    }
+    pos += name.len
+    arena.wr8(dst + pos, 0)
+    return pos
+}
+
+@no_alloc
+fn ops_run_strata_action(action_id: i64, pane: i64) -> i64 {
+    ops_load_config()
+    bptr = _ops_ptr_bin()
+    a1s = _ops_a1[0..64]
+    a1 = sys.slice_ptr(a1s)
+    a2s = _ops_a2[0..64]
+    a2 = sys.slice_ptr(a2s)
+    a3s = _ops_a3[0..512]
+    a3 = sys.slice_ptr(a3s)
+    a4s = _ops_a4[0..64]
+    a4 = sys.slice_ptr(a4s)
+    cur = vfs.v_pget(pane, 1)
+    knd = vfs.v_eget(pane, cur, 2)
+    dptr = vfs.v_path_ptr(pane)
+    dlen = vfs.v_path_len(pane)
+    if knd == 3 or knd == 9 {
+        vfs.v_copy_child_path(pane, cur, a3, 512)
+    } else {
+        _join_entry_path(dptr, dlen, "src/main.core", a3)
+        if sys.access(a3, 0) != 0 {
+            _join_entry_path(dptr, dlen, "examples/sdup.core", a3)
+        }
+    }
+    if action_id == 0 {
+        _set_title("strata check (native Stage 2)")
+        _copy_str_c(a1, "check", 64)
+        return ops_run_capture(bptr, a1, a3, 0, 0)
+    }
+    if action_id == 1 {
+        _set_title("strata test")
+        _copy_str_c(a1, "test", 64)
+        return ops_run_capture(bptr, a1, a3, 0, 0)
+    }
+    if action_id == 4 {
+        _set_title("strata xray (native Stage 2)")
+        _copy_str_c(a1, "xray", 64)
+        return ops_run_capture(bptr, a1, a3, 0, 0)
+    }
+    if action_id == 3 {
+        _set_title("strata run")
+        _copy_str_c(a1, "run", 64)
+        return ops_run_capture(bptr, a1, a3, 0, 0)
+    }
+    if action_id == 5 {
+        if knd == 9 {
+            _set_title("strata dev agent summary (STR_DEV1)")
+            _copy_str_c(a1, "dev", 64)
+            _copy_str_c(a2, "agent", 64)
+            _copy_str_c(a4, "--tool=summary", 64)
+            return ops_run_capture(bptr, a1, a2, a3, a4)
+        }
+        _set_title("strata dev status (native zero-Python)")
+        _copy_str_c(a1, "dev", 64)
+        _copy_str_c(a2, "status", 64)
+        return ops_run_capture(bptr, a1, a2, a3, 0)
+    }
+    _set_title("strata build")
+    _copy_str_c(a1, "build", 64)
+    return ops_run_capture(bptr, a1, a3, 0, 0)
+}
+
+@no_alloc
+fn ops_launch_tool_detached(idx: i64) -> i64 {
+    ops_load_config()
+    if idx < 0 or idx >= g_ops_tool_cnt { return -1 }
+    cmd_ptr = _ops_ptr_tc(idx)
+    pid = sys.fork()
+    if pid < 0 { return -1 }
+    if pid == 0 {
+        p2 = sys.fork()
+        if p2 == 0 {
+            shs = _ops_sh[0..16]
+            sh = sys.slice_ptr(shs)
+            dcs = _ops_dashc[0..8]
+            dc = sys.slice_ptr(dcs)
+            _copy_str_c(sh, "/bin/sh", 16)
+            _copy_str_c(dc, "-c", 8)
+            avsl = _ops_argv[0..64]
+            av = sys.slice_ptr(avsl)
+            _wr64_ops(av, sh)
+            _wr64_ops(av + 8, dc)
+            _wr64_ops(av + 16, cmd_ptr)
+            _wr64_ops(av + 24, 0)
+            ep = _init_envp()
+            sys.execve(sh, av, ep)
+            exit(127)
+        }
+        exit(0)
+    }
+    ssl = _ops_status[0..16]
+    sp = sys.slice_ptr(ssl)
+    sys.wait4(pid, sp, 0, 0)
+    _set_title("Launched external tool (strcomander.toml)")
+    _set_out_msg("Spawned detached tool command via /bin/sh -c\n", 0)
+    return 0
+}
+
+# ---------------------------------------------------------------------------
+# Process Control Center client (delegates 100% to `strata dev proc ... --json`).
+# GUI never sends raw signals directly — same contract as AI agents.
+# ---------------------------------------------------------------------------
+
+buf _pc_out[4096]
+buf _pc_sid[64]
+buf _pc_name[128]
+buf _pc_prof[32]
+buf _pc_err[192]
+buf _pc_bin[512]
+buf _pc_prev[512]
+buf _pc_a5[64]
+buf _pc_a6[64]
+buf _pc_a7[512]
+buf _pc_a8[64]
+buf _pc_av[96]
+
+# g_pc_state: 0=NONE, 1=RUNNING, 2=PAUSED, 3=EXITED, 4=DENIED
+var g_pc_active, g_pc_state, g_pc_pid, g_pc_pgid, g_pc_uptime, g_pc_rss_kb, g_pc_threads: i64
+var g_pc_sid_len, g_pc_name_len, g_pc_prof_len, g_pc_err_len, g_pc_bin_len, g_pc_prev_len, g_pc_out_len, g_pc_has_prev: i64
+
+@no_alloc fn _pc_ptr_out() -> i64 {
+    s = _pc_out[0..4096]
+    return sys.slice_ptr(s)
+}
+@no_alloc fn _pc_ptr_sid() -> i64 {
+    s = _pc_sid[0..64]
+    return sys.slice_ptr(s)
+}
+@no_alloc fn _pc_ptr_name() -> i64 {
+    s = _pc_name[0..128]
+    return sys.slice_ptr(s)
+}
+@no_alloc fn _pc_ptr_prof() -> i64 {
+    s = _pc_prof[0..32]
+    return sys.slice_ptr(s)
+}
+@no_alloc fn _pc_ptr_err() -> i64 {
+    s = _pc_err[0..192]
+    return sys.slice_ptr(s)
+}
+@no_alloc fn _pc_ptr_bin() -> i64 {
+    s = _pc_bin[0..512]
+    return sys.slice_ptr(s)
+}
+@no_alloc fn _pc_ptr_prev() -> i64 {
+    s = _pc_prev[0..512]
+    return sys.slice_ptr(s)
+}
+
+@no_alloc fn ops_proc_meta(k: i64) -> i64 {
+    if k == 0 { return g_pc_active }
+    if k == 1 { return g_pc_state }
+    if k == 2 { return g_pc_pid }
+    if k == 3 { return g_pc_uptime }
+    if k == 4 { return g_pc_rss_kb }
+    if k == 5 { return g_pc_threads }
+    if k == 6 { return g_pc_name_len }
+    if k == 7 { return g_pc_sid_len }
+    if k == 8 { return g_pc_prof_len }
+    if k == 9 { return g_pc_err_len }
+    if k == 10 { return g_pc_has_prev }
+    return 0
+}
+
+@no_alloc fn ops_proc_name_ptr() -> i64 = _pc_ptr_name()
+@no_alloc fn ops_proc_sid_ptr() -> i64 = _pc_ptr_sid()
+@no_alloc fn ops_proc_prof_ptr() -> i64 = _pc_ptr_prof()
+@no_alloc fn ops_proc_err_ptr() -> i64 = _pc_ptr_err()
+@no_alloc fn ops_proc_out_ptr() -> i64 = _pc_ptr_out()
+@no_alloc fn ops_proc_out_len() -> i64 = g_pc_out_len
+
+@no_alloc
+fn _pc_find_key(base: i64, n: i64, key: []u8) -> i64 {
+    kl = key.len
+    i = 0
+    loop i + kl <= n {
+        ok = 1
+        for j in 0..kl {
+            if arena.rd8(base + i + j) != key[j] {
+                ok = 0
+                break
+            }
+        }
+        if ok == 1 { return i + kl }
+        i += 1
+    }
+    return -1
+}
+
+@no_alloc
+fn _pc_json_i64(base: i64, n: i64, key: []u8, fallback: i64) -> i64 {
+    pos = _pc_find_key(base, n, key)
+    if pos < 0 { return fallback }
+    loop pos < n and (arena.rd8(base + pos) == 32 or arena.rd8(base + pos) == 9) { pos += 1 }
+    v = 0
+    got = 0
+    loop pos < n {
+        c = arena.rd8(base + pos)
+        if c < 48 or c > 57 { break }
+        v = v * 10 + (c - 48)
+        got = 1
+        pos += 1
+    }
+    if got == 0 { return fallback }
+    return v
+}
+
+@no_alloc
+fn _pc_json_str(base: i64, n: i64, key: []u8, dst: i64, cap: i64) -> i64 {
+    pos = _pc_find_key(base, n, key)
+    if pos < 0 { return 0 }
+    loop pos < n and arena.rd8(base + pos) != 34 { pos += 1 }
+    if pos >= n { return 0 }
+    pos += 1
+    ol = 0
+    loop pos < n and ol + 1 < cap {
+        c = arena.rd8(base + pos)
+        if c == 34 { break }
+        if c == 92 and pos + 1 < n {
+            pos += 1
+            c = arena.rd8(base + pos)
+        }
+        arena.wr8(dst + ol, c)
+        ol += 1
+        pos += 1
+    }
+    arena.wr8(dst + ol, 0)
+    return ol
+}
+
+@no_alloc
+fn _pc_set_basename(path_p: i64, path_l: i64) {
+    last_sl = -1
+    for i in 0..path_l {
+        if arena.rd8(path_p + i) == 47 { last_sl = i }
+    }
+    st = last_sl + 1
+    nl = path_l - st
+    if nl <= 0 { nl = 0 }
+    if nl > 120 { nl = 120 }
+    np = _pc_ptr_name()
+    for j in 0..nl { arena.wr8(np + j, arena.rd8(path_p + st + j)) }
+    arena.wr8(np + nl, 0)
+    g_pc_name_len = nl
+}
+
+@no_alloc
+fn _pc_exec_json(a1: i64, a2: i64, a3: i64, a4: i64, a5: i64, a6: i64, a7: i64, a8: i64) -> i64 {
+    ops_load_config()
+    bptr = _ops_ptr_bin()
+    psl = _ops_pipe[0..16]
+    pp = sys.slice_ptr(psl)
+    if sys.pipe(pp) != 0 { return -1 }
+    rd_fd = _rd32_ops(pp)
+    wr_fd = _rd32_ops(pp + 4)
+    pid = sys.fork()
+    if pid < 0 {
+        sys.close(rd_fd)
+        sys.close(wr_fd)
+        return -1
+    }
+    if pid == 0 {
+        sys.close(rd_fd)
+        sys.dup2(wr_fd, 1)
+        sys.dup2(wr_fd, 2)
+        sys.close(wr_fd)
+        avsl = _pc_av[0..96]
+        av = sys.slice_ptr(avsl)
+        idx = 0
+        _wr64_ops(av + idx * 8, bptr)
+        idx += 1
+        if a1 != 0 { _wr64_ops(av + idx * 8, a1) }
+        if a1 != 0 { idx += 1 }
+        if a2 != 0 { _wr64_ops(av + idx * 8, a2) }
+        if a2 != 0 { idx += 1 }
+        if a3 != 0 { _wr64_ops(av + idx * 8, a3) }
+        if a3 != 0 { idx += 1 }
+        if a4 != 0 { _wr64_ops(av + idx * 8, a4) }
+        if a4 != 0 { idx += 1 }
+        if a5 != 0 { _wr64_ops(av + idx * 8, a5) }
+        if a5 != 0 { idx += 1 }
+        if a6 != 0 { _wr64_ops(av + idx * 8, a6) }
+        if a6 != 0 { idx += 1 }
+        if a7 != 0 { _wr64_ops(av + idx * 8, a7) }
+        if a7 != 0 { idx += 1 }
+        if a8 != 0 { _wr64_ops(av + idx * 8, a8) }
+        if a8 != 0 { idx += 1 }
+        _wr64_ops(av + idx * 8, 0)
+        ep = _init_envp()
+        sys.execve(bptr, av, ep)
+        exit(127)
+    }
+    sys.close(wr_fd)
+    op = _pc_ptr_out()
+    tot = 0
+    loop tot < 4090 {
+        nr = sys.read(rd_fd, op + tot, 4090 - tot)
+        if nr <= 0 { break }
+        tot += nr
+    }
+    sys.close(rd_fd)
+    arena.wr8(op + tot, 0)
+    g_pc_out_len = tot
+    ssl = _ops_status[0..16]
+    sp = sys.slice_ptr(ssl)
+    _wr32_ops(sp, 0)
+    sys.wait4(pid, sp, 0, 0)
+    return (_rd32_ops(sp) >> 8) & 255
+}
+
+@no_alloc
+fn _pc_parse_resp(rc: i64, op_name: []u8) {
+    op = _pc_ptr_out()
+    n = g_pc_out_len
+    g_pc_active = 1
+    if rc != 0 or _pc_find_key(op, n, "\"ok\":true") < 0 {
+        el = _pc_json_str(op, n, "\"code\":", _pc_ptr_err(), 192)
+        if el > 0 and el + 2 < 190 {
+            arena.wr8(_pc_ptr_err() + el, 58)
+            arena.wr8(_pc_ptr_err() + el + 1, 32)
+            el2 = _pc_json_str(op, n, "\"error\":", _pc_ptr_err() + el + 2, 192 - el - 2)
+            g_pc_err_len = el + 2 + el2
+        } else {
+            g_pc_err_len = _pc_json_str(op, n, "\"error\":", _pc_ptr_err(), 192)
+        }
+        g_pc_state = 4
+        if _pc_find_key(op, n, "E_PROD_BINARY") >= 0 {
+            g_pc_pid = 0
+            g_pc_rss_kb = 0
+            g_pc_threads = 0
+        }
+        return
+    }
+    g_pc_err_len = 0
+    g_pc_pid = _pc_json_i64(op, n, "\"pid\":", g_pc_pid)
+    g_pc_pgid = _pc_json_i64(op, n, "\"pgid\":", g_pc_pgid)
+    g_pc_uptime = _pc_json_i64(op, n, "\"uptime_s\":", 0)
+    g_pc_rss_kb = _pc_json_i64(op, n, "\"rss_kb\":", 0)
+    g_pc_threads = _pc_json_i64(op, n, "\"threads\":", 0)
+    sl = _pc_json_str(op, n, "\"session\":", _pc_ptr_sid(), 64)
+    if sl > 0 { g_pc_sid_len = sl }
+    pl = _pc_json_str(op, n, "\"profile\":", _pc_ptr_prof(), 32)
+    if pl > 0 { g_pc_prof_len = pl }
+    bl = _pc_json_str(op, n, "\"bin\":", _pc_ptr_bin(), 512)
+    if bl > 0 {
+        g_pc_bin_len = bl
+        _pc_set_basename(_pc_ptr_bin(), bl)
+    }
+    pvl = _pc_json_str(op, n, "\"prev_bin\":", _pc_ptr_prev(), 512)
+    g_pc_prev_len = pvl
+    g_pc_has_prev = 0
+    if pvl > 0 { g_pc_has_prev = 1 }
+    if _pc_find_key(op, n, "\"state\":\"RUNNING\"") >= 0 {
+        g_pc_state = 1
+    } else if _pc_find_key(op, n, "\"state\":\"PAUSED\"") >= 0 {
+        g_pc_state = 2
+    } else {
+        g_pc_state = 3
+    }
+    if op_name.len == 6 and op_name[0] == 100 and op_name[1] == 101 {
+        # detach hides the bar after detaching cleanly
+        g_pc_active = 0
+        g_pc_state = 0
+        g_pc_pid = 0
+    }
+}
+
+@no_alloc
+fn ops_proc_start_bin(bin_str: []u8, prev_str: []u8) -> i64 {
+    a1s = _ops_a1[0..64]
+    a1 = sys.slice_ptr(a1s)
+    a2s = _ops_a2[0..64]
+    a2 = sys.slice_ptr(a2s)
+    a3s = _ops_a3[0..512]
+    a3 = sys.slice_ptr(a3s)
+    a4s = _ops_a4[0..64]
+    a4 = sys.slice_ptr(a4s)
+    a5s = _pc_a5[0..64]
+    a5 = sys.slice_ptr(a5s)
+    a6s = _pc_a6[0..64]
+    a6 = sys.slice_ptr(a6s)
+    a7s = _pc_a7[0..512]
+    a7 = sys.slice_ptr(a7s)
+    a8s = _pc_a8[0..64]
+    a8 = sys.slice_ptr(a8s)
+    _copy_str_c(a1, "dev", 64)
+    _copy_str_c(a2, "proc", 64)
+    _copy_str_c(a3, "start", 512)
+    _copy_str_c(_pc_ptr_bin(), bin_str, 512)
+    _pc_set_basename(_pc_ptr_bin(), bin_str.len)
+    _copy_str_c(a4, "--session", 64)
+    _copy_str_c(a5, "sc_active", 64)
+    if prev_str.len > 0 {
+        _copy_str_c(a6, "--prev", 64)
+        _copy_str_c(a7, prev_str, 512)
+        _copy_str_c(a8, "--json", 64)
+        rc = _pc_exec_json(a1, a2, a3, _pc_ptr_bin(), a4, a5, a6, a7)
+        _pc_parse_resp(rc, "start")
+        return rc
+    }
+    _copy_str_c(a6, "--json", 64)
+    rc = _pc_exec_json(a1, a2, a3, _pc_ptr_bin(), a4, a5, a6, 0)
+    _pc_parse_resp(rc, "start")
+    return rc
+}
+
+@no_alloc
+fn ops_proc_attach_pid(pid_str: []u8) -> i64 {
+    a1s = _ops_a1[0..64]
+    a1 = sys.slice_ptr(a1s)
+    a2s = _ops_a2[0..64]
+    a2 = sys.slice_ptr(a2s)
+    a3s = _ops_a3[0..512]
+    a3 = sys.slice_ptr(a3s)
+    a4s = _ops_a4[0..64]
+    a4 = sys.slice_ptr(a4s)
+    a5s = _pc_a5[0..64]
+    a5 = sys.slice_ptr(a5s)
+    _copy_str_c(a1, "dev", 64)
+    _copy_str_c(a2, "proc", 64)
+    _copy_str_c(a3, "attach", 512)
+    _copy_str_c(a4, pid_str, 64)
+    _copy_str_c(a5, "--json", 64)
+    _copy_str_c(_pc_ptr_name(), "attach-pid", 128)
+    g_pc_name_len = 10
+    rc = _pc_exec_json(a1, a2, a3, a4, a5, 0, 0, 0)
+    _pc_parse_resp(rc, "attach")
+    return rc
+}
+
+@no_alloc
+fn ops_proc_start_selected(pane: i64) -> i64 {
+    cur = vfs.v_pget(pane, 1)
+    a3s = _ops_a3[0..512]
+    a3 = sys.slice_ptr(a3s)
+    pl = vfs.v_copy_child_path(pane, cur, a3, 512)
+    if pl <= 0 { return -1 }
+    if g_pc_bin_len > 0 {
+        # Keep currently tracked bin in _pc_prev on restart via button
+        a7s = _pc_a7[0..512]
+        a7 = sys.slice_ptr(a7s)
+        for i in 0..g_pc_bin_len { arena.wr8(a7 + i, arena.rd8(_pc_ptr_bin() + i)) }
+        arena.wr8(a7 + g_pc_bin_len, 0)
+        g_pc_prev_len = g_pc_bin_len
+    }
+    for j in 0..pl { arena.wr8(_pc_ptr_bin() + j, arena.rd8(a3 + j)) }
+    arena.wr8(_pc_ptr_bin() + pl, 0)
+    g_pc_bin_len = pl
+    _pc_set_basename(_pc_ptr_bin(), pl)
+    a1s = _ops_a1[0..64]
+    a1 = sys.slice_ptr(a1s)
+    a2s = _ops_a2[0..64]
+    a2 = sys.slice_ptr(a2s)
+    a4s = _ops_a4[0..64]
+    a4 = sys.slice_ptr(a4s)
+    a5s = _pc_a5[0..64]
+    a5 = sys.slice_ptr(a5s)
+    a6s = _pc_a6[0..64]
+    a6 = sys.slice_ptr(a6s)
+    _copy_str_c(a1, "dev", 64)
+    _copy_str_c(a2, "proc", 64)
+    _copy_str_c(a3, "start", 512)
+    _copy_str_c(a4, "--session", 64)
+    _copy_str_c(a5, "sc_active", 64)
+    _copy_str_c(a6, "--json", 64)
+    rc = _pc_exec_json(a1, a2, a3, _pc_ptr_bin(), a4, a5, a6, 0)
+    _pc_parse_resp(rc, "start")
+    return rc
+}
+
+@no_alloc
+fn ops_proc_cmd(op_name: []u8) -> i64 {
+    if g_pc_sid_len == 0 {
+        _copy_str_c(_pc_ptr_sid(), "sc_active", 64)
+        g_pc_sid_len = 9
+    }
+    a1s = _ops_a1[0..64]
+    a1 = sys.slice_ptr(a1s)
+    a2s = _ops_a2[0..64]
+    a2 = sys.slice_ptr(a2s)
+    a3s = _ops_a3[0..512]
+    a3 = sys.slice_ptr(a3s)
+    a5s = _pc_a5[0..64]
+    a5 = sys.slice_ptr(a5s)
+    a6s = _pc_a6[0..64]
+    a6 = sys.slice_ptr(a6s)
+    _copy_str_c(a1, "dev", 64)
+    _copy_str_c(a2, "proc", 64)
+    is_last = 0
+    if op_name.len == 4 and op_name[0] == 108 and op_name[1] == 97 and op_name[2] == 115 and op_name[3] == 116 {
+        is_last = 1
+        _copy_str_c(a3, "restart", 512)
+    } else {
+        _copy_str_c(a3, op_name, 512)
+    }
+    _copy_str_c(a5, "--json", 64)
+    if is_last == 1 {
+        _copy_str_c(a6, "--last-build", 64)
+        rc = _pc_exec_json(a1, a2, a3, _pc_ptr_sid(), a6, a5, 0, 0)
+        _pc_parse_resp(rc, op_name)
+        return rc
+    }
+    rc = _pc_exec_json(a1, a2, a3, _pc_ptr_sid(), a5, 0, 0, 0)
+    _pc_parse_resp(rc, op_name)
+    return rc
+}

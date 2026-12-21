@@ -1,0 +1,41 @@
+//! Modern dark graphite palette for StrataComander (high-contrast, 2K/4K friendly).
+//! Colors are 0x00RRGGBB (XRGB8888 for Wayland wl_shm).
+
+@no_alloc fn c_bg() -> i64 = 0x101318
+@no_alloc fn c_topbar() -> i64 = 0x161B22
+@no_alloc fn c_panel() -> i64 = 0x141820
+@no_alloc fn c_panel_active() -> i64 = 0x181D26
+@no_alloc fn c_header() -> i64 = 0x1C222D
+@no_alloc fn c_border() -> i64 = 0x2B3240
+@no_alloc fn c_border_active() -> i64 = 0x4F8CFF
+@no_alloc fn c_row_alt() -> i64 = 0x161B24
+@no_alloc fn c_cursor() -> i64 = 0x24344D
+@no_alloc fn c_cursor_dim() -> i64 = 0x1F2735
+@no_alloc fn c_selected() -> i64 = 0x2C3A52
+@no_alloc fn c_bar_fill() -> i64 = 0x1F2C40
+@no_alloc fn c_bar_dir() -> i64 = 0x1E3148
+
+@no_alloc fn c_text() -> i64 = 0xE6EAF2
+@no_alloc fn c_text_dim() -> i64 = 0x8B95A7
+@no_alloc fn c_text_muted() -> i64 = 0x5C6678
+@no_alloc fn c_accent() -> i64 = 0x4F8CFF
+@no_alloc fn c_accent_bg() -> i64 = 0x1E3154
+@no_alloc fn c_dir() -> i64 = 0x7CC4FA
+@no_alloc fn c_symlink() -> i64 = 0x7DE2D1
+@no_alloc fn c_core() -> i64 = 0xC3A6FF
+@no_alloc fn c_json() -> i64 = 0xF2C97D
+@no_alloc fn c_ring() -> i64 = 0x5CE1A6
+@no_alloc fn c_toml() -> i64 = 0xFF9E7D
+@no_alloc fn c_bin() -> i64 = 0x9AA5B8
+@no_alloc fn c_ok() -> i64 = 0x4ADE80
+@no_alloc fn c_warn() -> i64 = 0xFBBF24
+@no_alloc fn c_err() -> i64 = 0xF87171
+@no_alloc fn c_comment() -> i64 = 0x627087
+@no_alloc fn c_kw() -> i64 = 0xC792EA
+@no_alloc fn c_str() -> i64 = 0x98C379
+@no_alloc fn c_num() -> i64 = 0xF2C97D
+@no_alloc fn c_overlay() -> i64 = 0x0B0D12
+@no_alloc fn c_palette() -> i64 = 0x1B212C
+@no_alloc fn c_tab_inactive() -> i64 = 0x141922
+@no_alloc fn c_tab_active() -> i64 = 0x202837
+@no_alloc fn c_key_bg() -> i64 = 0x252D3B

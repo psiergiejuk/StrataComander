@@ -1,0 +1,5 @@
+[package]
+name = "strata-comander"
+version = "0.1.0"
+entry = "src/main.core"
+target = "linux-x86_64"

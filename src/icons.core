@@ -1,0 +1,375 @@
+//! Crisp scalable file-type icons & official STRATA layered logo (from docs/assets/logo.png).
+//! Zero-libc, zero-heap; rendered via fb.fb_fill_rect scaled by `sc` (1x / 2x / 4K).
+
+import std.arena
+import fb
+
+@no_alloc
+fn _logo_pal(ch: i64) -> i64 {
+    if ch == 87 { return 0xF5F7FA }
+    if ch == 76 { return 0xCBD2DC }
+    if ch == 83 { return 0x9CA5B4 }
+    if ch == 71 { return 0x6B7280 }
+    if ch == 68 { return 0x374151 }
+    if ch == 82 { return 0xFF1F1F }
+    if ch == 77 { return 0xCC1212 }
+    if ch == 75 { return 0x8F0B0B }
+    if ch == 65 { return 0x550808 }
+    return -1
+}
+
+@no_alloc
+fn _row(x: i64, y: i64, row: i64, s: []u8, sc: i64) {
+    py = y + row * sc
+    for i in 0..s.len {
+        col = _logo_pal(s[i])
+        if col >= 0 {
+            fb.fb_fill_rect(x + i * sc, py, sc, sc, col)
+        }
+    }
+}
+
+@no_alloc
+fn _row_pal(x: i64, y: i64, row: i64, s: []u8, c1: i64, c2: i64, c3: i64, c4: i64, sc: i64) {
+    py = y + row * sc
+    for i in 0..s.len {
+        ch = s[i]
+        col = -1
+        if ch == 49 { col = c1 }
+        if ch == 50 { col = c2 }
+        if ch == 51 { col = c3 }
+        if ch == 52 { col = c4 }
+        if col >= 0 {
+            fb.fb_fill_rect(x + i * sc, py, sc, sc, col)
+        }
+    }
+}
+
+@no_alloc
+fn ic_draw_strata_26(x: i64, y: i64, sc: i64) -> i64 {
+    _row(x, y, 0,  "............SLD...........", sc)
+    _row(x, y, 1,  ".........DSWWWWLG.........", sc)
+    _row(x, y, 2,  ".......GLWWWWWWWWWS.......", sc)
+    _row(x, y, 3,  ".....SWWWWWWLLWWWWWWSD....", sc)
+    _row(x, y, 4,  "..DSWWWWWWSGDGLLWWWWWWLG..", sc)
+    _row(x, y, 5,  ".GWWWWWWLD....DSLWWWWWWL..", sc)
+    _row(x, y, 6,  ".SWWWWWWWWSDGGG.DGLWWSD...", sc)
+    _row(x, y, 7,  "..GLWWWWWWWWLSLLSD.D......", sc)
+    _row(x, y, 8,  "....DSLWWWWWWWWLLWLG......", sc)
+    _row(x, y, 9,  "..SWLGDGLLWWWWWWWWWWWSD...", sc)
+    _row(x, y, 10, ".SWWWWLGDGSLWWWWLDDWWWWLD.", sc)
+    _row(x, y, 11, ".DLWWWWWLGDDSLS..GLWWWLLG.", sc)
+    _row(x, y, 12, "...DSLWWWWLSD..SWWWWLSGD..", sc)
+    _row(x, y, 13, "..AKKDSLLWWWWLWWWWLSGD....", sc)
+    _row(x, y, 14, ".KRRRMKAGSLLWWWWSGGDAMRMA.", sc)
+    _row(x, y, 15, ".KRRRRRMKAGSLLSGDDAKRRRRK.", sc)
+    _row(x, y, 16, "..AKMRRRRMKAGSD.AKMRRRMMA.", sc)
+    _row(x, y, 17, "...KKKMRRRRMKAAMRRRMMKA...", sc)
+    _row(x, y, 18, ".ARRRKAKMRRRRRRRRMKKAKMK..", sc)
+    _row(x, y, 19, ".KRRRRMKAKMRRRRMKAAAMRRRK.", sc)
+    _row(x, y, 20, "..AMRRRRMKAAMMKAAAMRRMMKA.", sc)
+    _row(x, y, 21, "....AMRRRRMKAAAAMRRMKKA...", sc)
+    _row(x, y, 22, "......AMRRRRMMMRRMKAA.....", sc)
+    _row(x, y, 23, "........AMMRRRRMKAA.......", sc)
+    _row(x, y, 24, "..........AKMMKA..........", sc)
+    _row(x, y, 25, "............AK............", sc)
+    return 26 * sc
+}
+
+@no_alloc
+fn ic_draw_strata_16(x: i64, y: i64, sc: i64) -> i64 {
+    _row(x, y, 0,  "......DLLG......", sc)
+    _row(x, y, 1,  "....GLWWWWLG....", sc)
+    _row(x, y, 2,  "..SWWWLSSWWWWSD.", sc)
+    _row(x, y, 3,  ".WWWWLD.DGLWWWG.", sc)
+    _row(x, y, 4,  ".SLWWWWLSSGGG...", sc)
+    _row(x, y, 5,  "..GGSWWWWWWLSD..", sc)
+    _row(x, y, 6,  ".WWLSGSLWLGSWWS.", sc)
+    _row(x, y, 7,  ".DSWWWSGDGLWWLG.", sc)
+    _row(x, y, 8,  ".KMKSLWWLWWSDKA.", sc)
+    _row(x, y, 9,  ".MRRMKGLLGDAMRR.", sc)
+    _row(x, y, 10, "..KMRRMKAAMRMKA.", sc)
+    _row(x, y, 11, ".RRKKMRRRRMKKMK.", sc)
+    _row(x, y, 12, ".KRRRKKMMAAKRRK.", sc)
+    _row(x, y, 13, "...KMRRKKKMMK...", sc)
+    _row(x, y, 14, ".....KMRRMA.....", sc)
+    _row(x, y, 15, ".......KK.......", sc)
+    return 16 * sc
+}
+
+@no_alloc
+fn _ic_dir(x: i64, y: i64, sc: i64, is_dotdot: i64) {
+    c_tab = 0x5BA8F5
+    c_top = 0x7CC4FA
+    c_mid = 0x4A90E2
+    c_shd = 0x2F66B0
+    _row_pal(x, y, 1,  "..11111.........", c_tab, c_top, c_mid, c_shd, sc)
+    _row_pal(x, y, 2,  ".1111111........", c_tab, c_top, c_mid, c_shd, sc)
+    _row_pal(x, y, 3,  ".22222222222222.", c_tab, c_top, c_mid, c_shd, sc)
+    _row_pal(x, y, 4,  ".22222222222222.", c_tab, c_top, c_mid, c_shd, sc)
+    _row_pal(x, y, 5,  ".33333333333333.", c_tab, c_top, c_mid, c_shd, sc)
+    _row_pal(x, y, 6,  ".33333333333333.", c_tab, c_top, c_mid, c_shd, sc)
+    _row_pal(x, y, 7,  ".33333333333333.", c_tab, c_top, c_mid, c_shd, sc)
+    _row_pal(x, y, 8,  ".33333333333333.", c_tab, c_top, c_mid, c_shd, sc)
+    _row_pal(x, y, 9,  ".33333333333333.", c_tab, c_top, c_mid, c_shd, sc)
+    _row_pal(x, y, 10, ".33333333333333.", c_tab, c_top, c_mid, c_shd, sc)
+    _row_pal(x, y, 11, ".33333333333333.", c_tab, c_top, c_mid, c_shd, sc)
+    _row_pal(x, y, 12, ".44444444444444.", c_tab, c_top, c_mid, c_shd, sc)
+    _row_pal(x, y, 13, "..444444444444..", c_tab, c_top, c_mid, c_shd, sc)
+    if is_dotdot == 1 {
+        c_ar = 0xE6F1FF
+        _row_pal(x, y, 6,  "......1.........", c_ar, 0, 0, 0, sc)
+        _row_pal(x, y, 7,  ".....11.........", c_ar, 0, 0, 0, sc)
+        _row_pal(x, y, 8,  "....11111111....", c_ar, 0, 0, 0, sc)
+        _row_pal(x, y, 9,  ".....11...11....", c_ar, 0, 0, 0, sc)
+        _row_pal(x, y, 10, "......1...11....", c_ar, 0, 0, 0, sc)
+    }
+}
+
+@no_alloc
+fn _ic_json(x: i64, y: i64, sc: i64) {
+    c1 = 0xF2C97D
+    c2 = 0xD49B3D
+    c3 = 0xFFE3A3
+    _row_pal(x, y, 1,  "....111..111....", c1, c2, c3, 0, sc)
+    _row_pal(x, y, 2,  "...11......11...", c1, c2, c3, 0, sc)
+    _row_pal(x, y, 3,  "...11......11...", c1, c2, c3, 0, sc)
+    _row_pal(x, y, 4,  "...11......11...", c1, c2, c3, 0, sc)
+    _row_pal(x, y, 5,  "...11..33..11...", c1, c2, c3, 0, sc)
+    _row_pal(x, y, 6,  "..11...33...11..", c1, c2, c3, 0, sc)
+    _row_pal(x, y, 7,  ".33..........33.", c1, c2, c3, 0, sc)
+    _row_pal(x, y, 8,  ".33..........33.", c1, c2, c3, 0, sc)
+    _row_pal(x, y, 9,  "..11...33...11..", c1, c2, c3, 0, sc)
+    _row_pal(x, y, 10, "...11..33..11...", c1, c2, c3, 0, sc)
+    _row_pal(x, y, 11, "...22......22...", c1, c2, c3, 0, sc)
+    _row_pal(x, y, 12, "...22......22...", c1, c2, c3, 0, sc)
+    _row_pal(x, y, 13, "...22......22...", c1, c2, c3, 0, sc)
+    _row_pal(x, y, 14, "....222..222....", c1, c2, c3, 0, sc)
+}
+
+@no_alloc
+fn _ic_ring(x: i64, y: i64, sc: i64) {
+    c1 = 0x5CE1A6
+    c2 = 0x22A56B
+    c3 = 0xB8FBE0
+    _row_pal(x, y, 1,  ".....111111.....", c1, c2, c3, 0, sc)
+    _row_pal(x, y, 2,  "...111....111...", c1, c2, c3, 0, sc)
+    _row_pal(x, y, 3,  "..11..2222..11..", c1, c2, c3, 0, sc)
+    _row_pal(x, y, 4,  ".11..22..22..11.", c1, c2, c3, 0, sc)
+    _row_pal(x, y, 5,  ".1..22....22..1.", c1, c2, c3, 0, sc)
+    _row_pal(x, y, 6,  ".1..2..33..2..1.", c1, c2, c3, 0, sc)
+    _row_pal(x, y, 7,  ".1..2.3333.2..1.", c1, c2, c3, 0, sc)
+    _row_pal(x, y, 8,  ".1..2.3333.2..1.", c1, c2, c3, 0, sc)
+    _row_pal(x, y, 9,  ".1..2..33..2..1.", c1, c2, c3, 0, sc)
+    _row_pal(x, y, 10, ".1..22....22..1.", c1, c2, c3, 0, sc)
+    _row_pal(x, y, 11, ".11..22..22..11.", c1, c2, c3, 0, sc)
+    _row_pal(x, y, 12, "..11..2222..11..", c1, c2, c3, 0, sc)
+    _row_pal(x, y, 13, "...111....111...", c1, c2, c3, 0, sc)
+    _row_pal(x, y, 14, ".....111111.....", c1, c2, c3, 0, sc)
+}
+
+@no_alloc
+fn _ic_dev(x: i64, y: i64, sc: i64) {
+    c1 = 0x4F8CFF
+    c2 = 0xFF3333
+    c3 = 0x4ADE80
+    c4 = 0x1E3A6D
+    _row_pal(x, y, 1,  "..444444444444..", c1, c2, c3, c4, sc)
+    _row_pal(x, y, 2,  ".41111111111114.", c1, c2, c3, c4, sc)
+    _row_pal(x, y, 3,  ".41444444444314.", c1, c2, c3, c4, sc)
+    _row_pal(x, y, 4,  ".41444444443314.", c1, c2, c3, c4, sc)
+    _row_pal(x, y, 5,  ".41444344444414.", c1, c2, c3, c4, sc)
+    _row_pal(x, y, 6,  ".41443334444414.", c1, c2, c3, c4, sc)
+    _row_pal(x, y, 7,  ".41433433434414.", c1, c2, c3, c4, sc)
+    _row_pal(x, y, 8,  ".41334443333314.", c1, c2, c3, c4, sc)
+    _row_pal(x, y, 9,  ".41444444444414.", c1, c2, c3, c4, sc)
+    _row_pal(x, y, 10, ".42222222222224.", c1, c2, c3, c4, sc)
+    _row_pal(x, y, 11, ".44444444444444.", c1, c2, c3, c4, sc)
+    _row_pal(x, y, 12, ".42222222222224.", c1, c2, c3, c4, sc)
+    _row_pal(x, y, 13, "..444444444444..", c1, c2, c3, c4, sc)
+}
+
+@no_alloc
+fn _ic_toml(x: i64, y: i64, sc: i64) {
+    c1 = 0xFF9E7D
+    c2 = 0xE6704C
+    c3 = 0xFFD2C2
+    _row_pal(x, y, 2,  ".11111111111111.", c1, c2, c3, 0, sc)
+    _row_pal(x, y, 3,  ".11111111111111.", c1, c2, c3, 0, sc)
+    _row_pal(x, y, 4,  ".1...3333.......", c1, c2, c3, 0, sc)
+    _row_pal(x, y, 5,  ".1...3333.......", c1, c2, c3, 0, sc)
+    _row_pal(x, y, 6,  "......22........", c1, c2, c3, 0, sc)
+    _row_pal(x, y, 7,  ".11111221111111.", c1, c2, c3, 0, sc)
+    _row_pal(x, y, 8,  ".11111221111111.", c1, c2, c3, 0, sc)
+    _row_pal(x, y, 9,  "........3333....", c1, c2, c3, 0, sc)
+    _row_pal(x, y, 10, "........3333....", c1, c2, c3, 0, sc)
+    _row_pal(x, y, 11, ".22222222222222.", c1, c2, c3, 0, sc)
+    _row_pal(x, y, 12, ".22222222222222.", c1, c2, c3, 0, sc)
+}
+
+@no_alloc
+fn _ic_bin(x: i64, y: i64, sc: i64) {
+    c1 = 0x334155
+    c2 = 0x1E293B
+    c3 = 0x38BDF8
+    c4 = 0x94A3B8
+    _row_pal(x, y, 2,  ".44444444444444.", c1, c2, c3, c4, sc)
+    _row_pal(x, y, 3,  ".41111111111114.", c1, c2, c3, c4, sc)
+    _row_pal(x, y, 4,  ".44444444444444.", c1, c2, c3, c4, sc)
+    _row_pal(x, y, 5,  ".42222222222224.", c1, c2, c3, c4, sc)
+    _row_pal(x, y, 6,  ".42332222222224.", c1, c2, c3, c4, sc)
+    _row_pal(x, y, 7,  ".42233222222224.", c1, c2, c3, c4, sc)
+    _row_pal(x, y, 8,  ".42223322222224.", c1, c2, c3, c4, sc)
+    _row_pal(x, y, 9,  ".42233222222224.", c1, c2, c3, c4, sc)
+    _row_pal(x, y, 10, ".42332233333224.", c1, c2, c3, c4, sc)
+    _row_pal(x, y, 11, ".42222222222224.", c1, c2, c3, c4, sc)
+    _row_pal(x, y, 12, ".44444444444444.", c1, c2, c3, c4, sc)
+}
+
+@no_alloc
+fn _ic_img(x: i64, y: i64, sc: i64) {
+    c1 = 0xA78BFA
+    c2 = 0x38BDF8
+    c3 = 0xFBBF24
+    c4 = 0x34D399
+    _row_pal(x, y, 2,  ".11111111111111.", c1, c2, c3, c4, sc)
+    _row_pal(x, y, 3,  ".12222222222221.", c1, c2, c3, c4, sc)
+    _row_pal(x, y, 4,  ".12222222233221.", c1, c2, c3, c4, sc)
+    _row_pal(x, y, 5,  ".12222222233221.", c1, c2, c3, c4, sc)
+    _row_pal(x, y, 6,  ".12222422222221.", c1, c2, c3, c4, sc)
+    _row_pal(x, y, 7,  ".12224442222221.", c1, c2, c3, c4, sc)
+    _row_pal(x, y, 8,  ".12244444242221.", c1, c2, c3, c4, sc)
+    _row_pal(x, y, 9,  ".12444444444221.", c1, c2, c3, c4, sc)
+    _row_pal(x, y, 10, ".14444444444441.", c1, c2, c3, c4, sc)
+    _row_pal(x, y, 11, ".14444444444441.", c1, c2, c3, c4, sc)
+    _row_pal(x, y, 12, ".11111111111111.", c1, c2, c3, c4, sc)
+}
+
+@no_alloc
+fn _ic_script(x: i64, y: i64, sc: i64) {
+    c1 = 0x3B82F6
+    c2 = 0xFACC15
+    c3 = 0x1E293B
+    _row_pal(x, y, 1,  "....111111......", c1, c2, c3, 0, sc)
+    _row_pal(x, y, 2,  "...11311111.....", c1, c2, c3, 0, sc)
+    _row_pal(x, y, 3,  "...11111111.....", c1, c2, c3, 0, sc)
+    _row_pal(x, y, 4,  ".......1111.....", c1, c2, c3, 0, sc)
+    _row_pal(x, y, 5,  "..11111111122...", c1, c2, c3, 0, sc)
+    _row_pal(x, y, 6,  ".1111111112222..", c1, c2, c3, 0, sc)
+    _row_pal(x, y, 7,  ".1111122222222..", c1, c2, c3, 0, sc)
+    _row_pal(x, y, 8,  ".1111222222222..", c1, c2, c3, 0, sc)
+    _row_pal(x, y, 9,  "..11222222222...", c1, c2, c3, 0, sc)
+    _row_pal(x, y, 10, "....222222......", c1, c2, c3, 0, sc)
+    _row_pal(x, y, 11, "....22222222....", c1, c2, c3, 0, sc)
+    _row_pal(x, y, 12, "....22222322....", c1, c2, c3, 0, sc)
+    _row_pal(x, y, 13, ".....222222.....", c1, c2, c3, 0, sc)
+}
+
+@no_alloc
+fn _ic_link(x: i64, y: i64, sc: i64) {
+    c1 = 0x7DE2D1
+    c2 = 0x264148
+    c3 = 0xD2FFF8
+    _row_pal(x, y, 1,  "..11111111......", c1, c2, c3, 0, sc)
+    _row_pal(x, y, 2,  "..122222211.....", c1, c2, c3, 0, sc)
+    _row_pal(x, y, 3,  "..1222222211....", c1, c2, c3, 0, sc)
+    _row_pal(x, y, 4,  "..12222222211...", c1, c2, c3, 0, sc)
+    _row_pal(x, y, 5,  "..12222333311...", c1, c2, c3, 0, sc)
+    _row_pal(x, y, 6,  "..12222233311...", c1, c2, c3, 0, sc)
+    _row_pal(x, y, 7,  "..12222332311...", c1, c2, c3, 0, sc)
+    _row_pal(x, y, 8,  "..12223322211...", c1, c2, c3, 0, sc)
+    _row_pal(x, y, 9,  "..12233222211...", c1, c2, c3, 0, sc)
+    _row_pal(x, y, 10, "..12222222211...", c1, c2, c3, 0, sc)
+    _row_pal(x, y, 11, "..12222222211...", c1, c2, c3, 0, sc)
+    _row_pal(x, y, 12, "..12222222211...", c1, c2, c3, 0, sc)
+    _row_pal(x, y, 13, "..11111111111...", c1, c2, c3, 0, sc)
+}
+
+@no_alloc
+fn _ic_doc(x: i64, y: i64, sc: i64, is_txt: i64) {
+    c1 = 0x64748B
+    c2 = 0x1E2532
+    c3 = 0xCBD5E1
+    if is_txt == 1 { c1 = 0x94A3B8 }
+    if is_txt == 1 { c3 = 0xE2E8F0 }
+    _row_pal(x, y, 1,  "..11111111......", c1, c2, c3, 0, sc)
+    _row_pal(x, y, 2,  "..122222211.....", c1, c2, c3, 0, sc)
+    _row_pal(x, y, 3,  "..1222222121....", c1, c2, c3, 0, sc)
+    _row_pal(x, y, 4,  "..12222221111...", c1, c2, c3, 0, sc)
+    _row_pal(x, y, 5,  "..12222222221...", c1, c2, c3, 0, sc)
+    if is_txt == 1 {
+        _row_pal(x, y, 6,  "..12333333221...", c1, c2, c3, 0, sc)
+        _row_pal(x, y, 7,  "..12222222221...", c1, c2, c3, 0, sc)
+        _row_pal(x, y, 8,  "..12333333321...", c1, c2, c3, 0, sc)
+        _row_pal(x, y, 9,  "..12222222221...", c1, c2, c3, 0, sc)
+        _row_pal(x, y, 10, "..12333332221...", c1, c2, c3, 0, sc)
+    } else {
+        _row_pal(x, y, 6,  "..12222222221...", c1, c2, c3, 0, sc)
+        _row_pal(x, y, 7,  "..12222222221...", c1, c2, c3, 0, sc)
+        _row_pal(x, y, 8,  "..12222222221...", c1, c2, c3, 0, sc)
+        _row_pal(x, y, 9,  "..12222222221...", c1, c2, c3, 0, sc)
+        _row_pal(x, y, 10, "..12222222221...", c1, c2, c3, 0, sc)
+    }
+    _row_pal(x, y, 11, "..12222222221...", c1, c2, c3, 0, sc)
+    _row_pal(x, y, 12, "..12222222221...", c1, c2, c3, 0, sc)
+    _row_pal(x, y, 13, "..11111111111...", c1, c2, c3, 0, sc)
+}
+
+@no_alloc
+fn _eq_name(ptr: i64, n: i64, s: []u8) -> i64 {
+    if n != s.len { return 0 }
+    for i in 0..n {
+        if arena.rd8(ptr + i) != s[i] { return 0 }
+    }
+    return 1
+}
+
+@no_alloc
+fn ic_draw_entry(x: i64, y: i64, knd: i64, name_ptr: i64, name_len: i64, sc: i64) -> i64 {
+    if knd == 1 {
+        is_dd = _eq_name(name_ptr, name_len, "..")
+        _ic_dir(x, y, sc, is_dd)
+        return 16 * sc
+    }
+    if knd == 2 {
+        _ic_link(x, y, sc)
+        return 16 * sc
+    }
+    if knd == 3 or _eq_name(name_ptr, name_len, "strata.toml") == 1 {
+        return ic_draw_strata_16(x, y, sc)
+    }
+    if knd == 4 {
+        _ic_json(x, y, sc)
+        return 16 * sc
+    }
+    if knd == 5 {
+        _ic_ring(x, y, sc)
+        return 16 * sc
+    }
+    if knd == 9 {
+        _ic_dev(x, y, sc)
+        return 16 * sc
+    }
+    if knd == 6 {
+        _ic_toml(x, y, sc)
+        return 16 * sc
+    }
+    if knd == 8 {
+        _ic_bin(x, y, sc)
+        return 16 * sc
+    }
+    if knd == 10 {
+        _ic_img(x, y, sc)
+        return 16 * sc
+    }
+    if knd == 11 {
+        _ic_script(x, y, sc)
+        return 16 * sc
+    }
+    if knd == 7 {
+        _ic_doc(x, y, sc, 1)
+        return 16 * sc
+    }
+    _ic_doc(x, y, sc, 0)
+    return 16 * sc
+}

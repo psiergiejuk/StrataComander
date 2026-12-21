@@ -1,0 +1,1239 @@
+//! Modern 3-column desktop UI shell for StrataComander:
+//! Top bar (project-aware actions) + dual file panels (tabs, breadcrumbs, mini size bars)
+//! + Smart Quick-View Inspector (.core / .json / .ring STR_LOG1 / ELF64 HEX)
+//! + Command Palette overlay (Ctrl+P) + bottom function-key bar.
+
+import std.arena
+import std.atomic
+import std.sys
+import editor
+import fb
+import icons
+import ops
+import theme
+import vfs
+
+buf _ui_hex[16]
+buf _ui_hits[12288]
+var g_ui_hex_init, g_active_pane, g_show_inspector, g_show_palette, g_view_mode, g_show_console: i64
+var g_hit_cnt, g_hover_x, g_hover_y, g_last_clk_ms, g_last_clk_pane, g_last_clk_idx: i64
+
+@no_alloc
+fn _hits_ptr() -> i64 {
+    s = _ui_hits[0..12288]
+    return sys.slice_ptr(s)
+}
+
+@no_alloc
+fn _hit_clear() {
+    g_hit_cnt = 0
+}
+
+@no_alloc
+fn _hit_add(x: i64, y: i64, w: i64, h: i64, act: i64, arg: i64) {
+    if g_hit_cnt < 256 {
+        bp = _hits_ptr() + g_hit_cnt * 48
+        atomic.store(bp, x)
+        atomic.store(bp + 8, y)
+        atomic.store(bp + 16, w)
+        atomic.store(bp + 24, h)
+        atomic.store(bp + 32, act)
+        atomic.store(bp + 40, arg)
+        g_hit_cnt += 1
+    }
+}
+
+@no_alloc
+fn _hit_get(i: i64, f: i64) -> i64 {
+    bp = _hits_ptr() + i * 48 + f * 8
+    return atomic.load(bp)
+}
+
+@no_alloc
+fn _is_hovered(x: i64, y: i64, w: i64, h: i64) -> i64 {
+    if g_hover_x < 0 or g_hover_y < 0 { return 0 }
+    if g_hover_x >= x and g_hover_x < x + w and g_hover_y >= y and g_hover_y < y + h { return 1 }
+    return 0
+}
+
+@no_alloc
+fn ui_set_hover(mx: i64, my: i64) -> i64 {
+    g_hover_x = mx
+    g_hover_y = my
+    return 0
+}
+
+@no_alloc
+fn ui_hit_count() -> i64 = g_hit_cnt
+
+@no_alloc
+fn ui_set_state(active: i64, insp: i64, pal: i64) -> i64 {
+    g_active_pane = active
+    g_show_inspector = insp
+    g_show_palette = pal
+    return 0
+}
+
+@no_alloc
+fn ui_set_mode(mode: i64) -> i64 {
+    g_view_mode = mode
+    return mode
+}
+
+@no_alloc
+fn ui_set_console(on: i64) -> i64 {
+    g_show_console = on
+    return on
+}
+
+@no_alloc
+fn ui_get_state(k: i64) -> i64 {
+    if k == 0 { return g_active_pane }
+    if k == 1 { return g_show_inspector }
+    if k == 2 { return g_show_palette }
+    if k == 3 { return g_view_mode }
+    return g_show_console
+}
+
+@no_alloc
+fn _init_hex() {
+    if g_ui_hex_init == 1 { return }
+    d = "0123456789abcdef"
+    for i in 0..16 { _ui_hex[i] = d[i] }
+    g_ui_hex_init = 1
+}
+
+@no_alloc
+fn _kind_col(k: i64) -> i64 {
+    return when {
+        k == 1 => theme.c_dir(),
+        k == 2 => theme.c_symlink(),
+        k == 3 => theme.c_core(),
+        k == 4 => theme.c_json(),
+        k == 5 => theme.c_ring(),
+        k == 9 => theme.c_accent(),
+        k == 6 => theme.c_toml(),
+        k == 10 => theme.c_kw(),
+        k == 11 => theme.c_warn(),
+        k == 8 => theme.c_bin(),
+        else => theme.c_text(),
+    }
+}
+
+@no_alloc
+fn _draw_kind_tag(x: i64, y: i64, k: i64, col: i64, sc: i64) -> i64 {
+    if k == 1 { return fb.fb_draw_str(x, y, "DIR", col, sc) }
+    if k == 2 { return fb.fb_draw_str(x, y, "LNK", col, sc) }
+    if k == 3 { return fb.fb_draw_str(x, y, "COR", col, sc) }
+    if k == 4 { return fb.fb_draw_str(x, y, "JSN", col, sc) }
+    if k == 5 { return fb.fb_draw_str(x, y, "RNG", col, sc) }
+    if k == 9 { return fb.fb_draw_str(x, y, "DEV", col, sc) }
+    if k == 6 { return fb.fb_draw_str(x, y, "TML", col, sc) }
+    if k == 10 { return fb.fb_draw_str(x, y, "IMG", col, sc) }
+    if k == 11 { return fb.fb_draw_str(x, y, "SCR", col, sc) }
+    if k == 7 { return fb.fb_draw_str(x, y, "TXT", col, sc) }
+    if k == 8 { return fb.fb_draw_str(x, y, "BIN", col, sc) }
+    return fb.fb_draw_str(x, y, "FIL", col, sc)
+}
+
+@no_alloc
+fn _draw_size_human(x: i64, y: i64, sz: i64, col: i64, sc: i64) -> i64 {
+    if sz < 1024 {
+        cx = fb.fb_draw_i64(x, y, sz, col, sc)
+        return fb.fb_draw_str(cx, y, " B", theme.c_text_dim(), sc)
+    }
+    if sz < 1048576 {
+        kb = sz / 1024
+        cx = fb.fb_draw_i64(x, y, kb, col, sc)
+        return fb.fb_draw_str(cx, y, " KB", theme.c_text_dim(), sc)
+    }
+    mb = sz / 1048576
+    cx = fb.fb_draw_i64(x, y, mb, col, sc)
+    return fb.fb_draw_str(cx, y, " MB", theme.c_text_dim(), sc)
+}
+
+@no_alloc
+fn _draw_pill_hit(x: i64, y: i64, h: i64, label: []u8, bg: i64, fg: i64, border: i64, sc: i64, act: i64, arg: i64) -> i64 {
+    pad = 10 * sc
+    w = label.len * 8 * sc + pad * 2
+    eff_bg = bg
+    eff_bdr = border
+    if _is_hovered(x, y, w, h) == 1 {
+        eff_bg = theme.c_cursor()
+        eff_bdr = theme.c_border_active()
+    }
+    fb.fb_fill_rect(x, y, w, h, eff_bg)
+    fb.fb_stroke_rect(x, y, w, h, eff_bdr)
+    ty = y + (h - 16 * sc) / 2
+    fb.fb_draw_str(x + pad, ty, label, fg, sc)
+    if act > 0 { _hit_add(x, y, w, h, act, arg) }
+    return w
+}
+
+@no_alloc
+fn _draw_pill(x: i64, y: i64, h: i64, label: []u8, bg: i64, fg: i64, border: i64, sc: i64) -> i64 {
+    return _draw_pill_hit(x, y, h, label, bg, fg, border, sc, 0, 0)
+}
+
+@no_alloc
+fn _is_ident_ch(c: i64) -> i64 {
+    if c >= 97 and c <= 122 { return 1 }
+    if c >= 65 and c <= 90 { return 1 }
+    if c >= 48 and c <= 57 { return 1 }
+    if c == 95 { return 1 }
+    return 0
+}
+
+@no_alloc
+fn _tok_eq(ptr: i64, n: i64, s: []u8) -> i64 {
+    if n != s.len { return 0 }
+    for i in 0..n {
+        if arena.rd8(ptr + i) != s[i] { return 0 }
+    }
+    return 1
+}
+
+@no_alloc
+fn _is_core_kw(ptr: i64, n: i64) -> i64 {
+    if _tok_eq(ptr, n, "fn") == 1 or _tok_eq(ptr, n, "if") == 1 or _tok_eq(ptr, n, "else") == 1 { return 1 }
+    if _tok_eq(ptr, n, "for") == 1 or _tok_eq(ptr, n, "in") == 1 or _tok_eq(ptr, n, "loop") == 1 { return 1 }
+    if _tok_eq(ptr, n, "return") == 1 or _tok_eq(ptr, n, "import") == 1 or _tok_eq(ptr, n, "buf") == 1 { return 1 }
+    if _tok_eq(ptr, n, "var") == 1 or _tok_eq(ptr, n, "table") == 1 or _tok_eq(ptr, n, "struct") == 1 { return 1 }
+    if _tok_eq(ptr, n, "guard") == 1 or _tok_eq(ptr, n, "when") == 1 or _tok_eq(ptr, n, "core1") == 1 { return 1 }
+    if _tok_eq(ptr, n, "match") == 1 or _tok_eq(ptr, n, "break") == 1 or _tok_eq(ptr, n, "test") == 1 { return 1 }
+    if _tok_eq(ptr, n, "and") == 1 or _tok_eq(ptr, n, "or") == 1 or _tok_eq(ptr, n, "not") == 1 { return 1 }
+    if _tok_eq(ptr, n, "true") == 1 or _tok_eq(ptr, n, "false") == 1 or _tok_eq(ptr, n, "null") == 1 { return 1 }
+    return 0
+}
+
+@no_alloc
+fn _draw_code_line(x: i64, y: i64, ptr: i64, n: i64, max_x: i64, knd: i64, sc: i64) {
+    cx = x
+    step = 8 * sc
+    i = 0
+    loop i < n and cx < max_x {
+        c = arena.rd8(ptr + i)
+        if knd == 3 and (c == 35 or (c == 47 and i + 1 < n and arena.rd8(ptr + i + 1) == 47)) {
+            fb.fb_draw_mem(cx, y, ptr + i, n - i, theme.c_comment(), sc)
+            return
+        }
+        if knd == 6 and c == 35 {
+            fb.fb_draw_mem(cx, y, ptr + i, n - i, theme.c_comment(), sc)
+            return
+        }
+        if c == 34 {
+            j = i + 1
+            loop j < n {
+                cc = arena.rd8(ptr + j)
+                if cc == 92 and j + 1 < n {
+                    j += 2
+                } else if cc == 34 {
+                    j += 1
+                    break
+                } else {
+                    j += 1
+                }
+            }
+            col = theme.c_str()
+            if knd == 4 {
+                pk = j
+                loop pk < n and arena.rd8(ptr + pk) == 32 { pk += 1 }
+                if pk < n and arena.rd8(ptr + pk) == 58 { col = theme.c_dir() }
+            }
+            cx = fb.fb_draw_mem(cx, y, ptr + i, j - i, col, sc)
+            i = j
+            continue
+        }
+        if c >= 48 and c <= 57 {
+            j = i
+            loop j < n and ((arena.rd8(ptr + j) >= 48 and arena.rd8(ptr + j) <= 57) or arena.rd8(ptr + j) == 46 or arena.rd8(ptr + j) == 120 or arena.rd8(ptr + j) == 45) {
+                j += 1
+            }
+            cx = fb.fb_draw_mem(cx, y, ptr + i, j - i, theme.c_num(), sc)
+            i = j
+            continue
+        }
+        if _is_ident_ch(c) == 1 {
+            j = i
+            loop j < n and _is_ident_ch(arena.rd8(ptr + j)) == 1 { j += 1 }
+            col = theme.c_text()
+            if _is_core_kw(ptr + i, j - i) == 1 { col = theme.c_kw() }
+            cx = fb.fb_draw_mem(cx, y, ptr + i, j - i, col, sc)
+            i = j
+            continue
+        }
+        if c == 64 {
+            j = i + 1
+            loop j < n and _is_ident_ch(arena.rd8(ptr + j)) == 1 { j += 1 }
+            cx = fb.fb_draw_mem(cx, y, ptr + i, j - i, theme.c_toml(), sc)
+            i = j
+            continue
+        }
+        fb.fb_draw_char(cx, y, c, theme.c_text_dim(), sc)
+        cx += step
+        i += 1
+    }
+}
+
+@no_alloc
+fn _draw_hex_byte(x: i64, y: i64, b: i64, col: i64, sc: i64) -> i64 {
+    _init_hex()
+    fb.fb_draw_char(x, y, _ui_hex[(b >> 4) & 15], col, sc)
+    fb.fb_draw_char(x + 8 * sc, y, _ui_hex[b & 15], col, sc)
+    return x + 16 * sc
+}
+
+@no_alloc
+fn _draw_panel(p: i64, x: i64, y: i64, w: i64, h: i64, sc: i64) {
+    active = 0
+    if g_active_pane == p { active = 1 }
+    bg = theme.c_panel()
+    bcol = theme.c_border()
+    if active == 1 {
+        bg = theme.c_panel_active()
+        bcol = theme.c_border_active()
+    }
+    fb.fb_fill_rect(x, y, w, h, bg)
+    fb.fb_stroke_rect(x, y, w, h, bcol)
+    _hit_add(x, y, w, h, 20 + p, p)
+    fb.fb_clip_set(x + 1, y + 1, w - 2, h - 2)
+
+    pad = 10 * sc
+    lh = 22 * sc
+    tab_h = 28 * sc
+    crumb_h = 28 * sc
+    hdr_h = 24 * sc
+    foot_h = 24 * sc
+
+    fb.fb_fill_rect(x + 1, y + 1, w - 2, tab_h, theme.c_tab_inactive())
+    tab_lbl = "LEFT"
+    if p == 1 { tab_lbl = "RIGHT" }
+    fb.fb_fill_rect(x + 1, y + 1, 130 * sc, tab_h, theme.c_tab_active())
+    if active == 1 { fb.fb_fill_rect(x + 1, y + 1, 130 * sc, 2 * sc, theme.c_accent()) }
+    fb.fb_draw_str(x + pad, y + (tab_h - 16 * sc) / 2, tab_lbl, theme.c_text(), sc)
+    fb.fb_draw_str(x + 144 * sc, y + (tab_h - 16 * sc) / 2, "+ Tab", theme.c_text_muted(), sc)
+    if vfs.v_pget(p, 6) == 1 {
+        px_s = x + w - 92 * sc
+        fb.fb_fill_rect(px_s, y + 4 * sc, 82 * sc, tab_h - 8 * sc, theme.c_accent_bg())
+        fb.fb_stroke_rect(px_s, y + 4 * sc, 82 * sc, tab_h - 8 * sc, theme.c_border_active())
+        icons.ic_draw_strata_16(px_s + 5 * sc, y + 6 * sc, sc)
+        fb.fb_draw_str(px_s + 26 * sc, y + (tab_h - 16 * sc) / 2, "STRATA", theme.c_text(), sc)
+    }
+    fb.fb_hline(x + 1, y + tab_h, w - 2, theme.c_border())
+
+    cy = y + tab_h + 1
+    fb.fb_fill_rect(x + 1, cy, w - 2, crumb_h, theme.c_header())
+    fb.fb_draw_mem(x + pad, cy + (crumb_h - 16 * sc) / 2, vfs.v_path_ptr(p), vfs.v_path_len(p), theme.c_dir(), sc)
+    fb.fb_hline(x + 1, cy + crumb_h, w - 2, theme.c_border())
+
+    hy = cy + crumb_h + 1
+    fb.fb_fill_rect(x + 1, hy, w - 2, hdr_h, theme.c_topbar())
+    ty = hy + (hdr_h - 16 * sc) / 2
+    fb.fb_draw_str(x + pad + 26 * sc, ty, "NAME ^", theme.c_text_dim(), sc)
+    size_col_x = x + w - 160 * sc
+    kind_col_x = x + w - 62 * sc
+    fb.fb_draw_str(size_col_x, ty, "SIZE", theme.c_text_dim(), sc)
+    fb.fb_draw_str(kind_col_x, ty, "KIND", theme.c_text_dim(), sc)
+    fb.fb_hline(x + 1, hy + hdr_h, w - 2, theme.c_border())
+
+    ly = hy + hdr_h + 1
+    list_h = h - (tab_h + crumb_h + hdr_h + foot_h + 4)
+    vis_rows = list_h / lh
+    if vis_rows < 1 { vis_rows = 1 }
+    cnt = vfs.v_pget(p, 0)
+    scr = vfs.v_pget(p, 2)
+    cur = vfs.v_pget(p, 1)
+    if cur < scr { scr = cur }
+    if cur >= scr + vis_rows { scr = cur - vis_rows + 1 }
+    if scr < 0 { scr = 0 }
+    vfs.v_pset(p, 2, scr)
+    max_sz = vfs.v_pget(p, 3)
+    if max_sz < 1 { max_sz = 1 }
+
+    for r in 0..vis_rows {
+        idx = scr + r
+        if idx >= cnt { break }
+        ry = ly + r * lh
+        knd = vfs.v_eget(p, idx, 2)
+        esz = vfs.v_eget(p, idx, 1)
+        esel = vfs.v_eget(p, idx, 3)
+        enl = vfs.v_eget(p, idx, 0)
+        rbg = bg
+        if (idx & 1) == 1 { rbg = theme.c_row_alt() }
+        if _is_hovered(x + 2, ry, w - 4, lh) == 1 { rbg = theme.c_header() }
+        if esel == 1 { rbg = theme.c_selected() }
+        if idx == cur {
+            rbg = theme.c_cursor_dim()
+            if active == 1 { rbg = theme.c_cursor() }
+        }
+        fb.fb_fill_rect(x + 2, ry, w - 4, lh, rbg)
+        _hit_add(x + 2, ry, w - 4, lh, 30, p * 4096 + idx)
+
+        if knd != 1 and esz > 0 {
+            bw = (esz * (w - 8)) / max_sz
+            if bw > 2 and bw <= w - 8 {
+                bar_col = theme.c_bar_fill()
+                if idx == cur and active == 1 { bar_col = theme.c_accent_bg() }
+                fb.fb_fill_rect(x + 2, ry + lh - 3 * sc, bw, 2 * sc, bar_col)
+            }
+        }
+        if idx == cur and active == 1 {
+            fb.fb_fill_rect(x + 2, ry, 3 * sc, lh, theme.c_accent())
+        }
+        rty = ry + (lh - 16 * sc) / 2
+        kc = _kind_col(knd)
+        nptr = vfs.v_name_ptr(p, idx)
+        icons.ic_draw_entry(x + pad, ry + (lh - 16 * sc) / 2, knd, nptr, enl, sc)
+        fb.fb_clip_set(x + pad + 26 * sc, ry, size_col_x - (x + pad + 32 * sc), lh)
+        nc = theme.c_text()
+        if knd == 1 { nc = theme.c_dir() }
+        if esel == 1 { nc = theme.c_warn() }
+        fb.fb_draw_mem(x + pad + 26 * sc, rty, nptr, enl, nc, sc)
+        fb.fb_clip_set(x + 1, y + 1, w - 2, h - 2)
+
+        if knd == 1 {
+            fb.fb_draw_str(size_col_x, rty, "<DIR>", theme.c_text_muted(), sc)
+        } else {
+            _draw_size_human(size_col_x, rty, esz, theme.c_text_dim(), sc)
+        }
+        _draw_kind_tag(kind_col_x, rty, knd, kc, sc)
+    }
+
+    fy = y + h - foot_h - 1
+    fb.fb_hline(x + 1, fy, w - 2, theme.c_border())
+    fb.fb_fill_rect(x + 1, fy + 1, w - 2, foot_h, theme.c_topbar())
+    fty = fy + 1 + (foot_h - 16 * sc) / 2
+    fx = fb.fb_draw_i64(x + pad, fty, vfs.v_pget(p, 7), theme.c_dir(), sc)
+    fx = fb.fb_draw_str(fx, fty, " dirs  ", theme.c_text_dim(), sc)
+    fx = fb.fb_draw_i64(fx, fty, vfs.v_pget(p, 8), theme.c_text(), sc)
+    fx = fb.fb_draw_str(fx, fty, " files  ", theme.c_text_dim(), sc)
+    _draw_size_human(fx, fty, vfs.v_pget(p, 4), theme.c_text_dim(), sc)
+    scnt = vfs.v_pget(p, 5)
+    if scnt > 0 {
+        sx = x + w - 120 * sc
+        sx = fb.fb_draw_i64(sx, fty, scnt, theme.c_warn(), sc)
+        fb.fb_draw_str(sx, fty, " marked", theme.c_warn(), sc)
+    }
+    fb.fb_clip_reset()
+}
+
+@no_alloc
+fn _draw_inspector(x: i64, y: i64, w: i64, h: i64, sc: i64) {
+    fb.fb_fill_rect(x, y, w, h, theme.c_panel())
+    fb.fb_stroke_rect(x, y, w, h, theme.c_border())
+    fb.fb_clip_set(x + 1, y + 1, w - 2, h - 2)
+    pad = 12 * sc
+    hdr_h = 28 * sc
+    sub_h = 28 * sc
+    fb.fb_fill_rect(x + 1, y + 1, w - 2, hdr_h, theme.c_tab_active())
+    fb.fb_draw_str(x + pad, y + (hdr_h - 16 * sc) / 2, "QUICK-VIEW INSPECTOR", theme.c_text(), sc)
+    fb.fb_hline(x + 1, y + hdr_h, w - 2, theme.c_border())
+
+    p = g_active_pane
+    cur = vfs.v_pget(p, 1)
+    cnt = vfs.v_pget(p, 0)
+    plen = vfs.v_prev_meta(0)
+    knd = vfs.v_prev_meta(1)
+    sy = y + hdr_h + 1
+    fb.fb_fill_rect(x + 1, sy, w - 2, sub_h, theme.c_header())
+    sty = sy + (sub_h - 16 * sc) / 2
+    if cur >= 0 and cur < cnt {
+        inptr = vfs.v_name_ptr(p, cur)
+        inl = vfs.v_eget(p, cur, 0)
+        icons.ic_draw_entry(x + pad, sy + (sub_h - 16 * sc) / 2, knd, inptr, inl, sc)
+        fb.fb_draw_mem(x + pad + 24 * sc, sty, inptr, inl, _kind_col(knd), sc)
+        if knd == 4 {
+            vj = vfs.v_prev_meta(3)
+            if vj == 1 {
+                fb.fb_draw_str(x + w - 82 * sc, sty, "JSON OK", theme.c_ok(), sc)
+            } else if vj == 0 {
+                fb.fb_draw_str(x + w - 86 * sc, sty, "BAD JSON", theme.c_err(), sc)
+            } else {
+                fb.fb_draw_str(x + w - 86 * sc, sty, "PARTIAL", theme.c_warn(), sc)
+            }
+        }
+        if knd == 5 { fb.fb_draw_str(x + w - 82 * sc, sty, "STR_LOG1", theme.c_ring(), sc) }
+        if knd == 9 { fb.fb_draw_str(x + w - 82 * sc, sty, "STR_DEV1", theme.c_accent(), sc) }
+        if knd == 8 { fb.fb_draw_str(x + w - 82 * sc, sty, "HEX/BIN", theme.c_bin(), sc) }
+        if knd == 3 { fb.fb_draw_str(x + w - 74 * sc, sty, "STRATA", theme.c_core(), sc) }
+    }
+    fb.fb_hline(x + 1, sy + sub_h, w - 2, theme.c_border())
+
+    cy = sy + sub_h + 8 * sc
+    lh = 19 * sc
+    if knd == 1 {
+        fb.fb_draw_str(x + pad, cy, "Directory selected.", theme.c_dir(), sc)
+        fb.fb_draw_str(x + pad, cy + lh, "Press Enter to open.", theme.c_text_dim(), sc)
+        fb.fb_clip_reset()
+        return
+    }
+    if knd == 9 and plen >= 64 {
+        pp = vfs.v_prev_ptr()
+        rslots = atomic.load(pp + 16)
+        rseq = atomic.load(pp + 32)
+        cps = atomic.load(pp + 56)
+        drp = 0
+        if rseq > rslots { drp = rseq - rslots }
+        rx = fb.fb_draw_str(x + pad, cy, "slots=", theme.c_text_dim(), sc)
+        rx = fb.fb_draw_i64(rx, cy, rslots, theme.c_accent(), sc)
+        rx = fb.fb_draw_str(rx, cy, " seq=", theme.c_text_dim(), sc)
+        rx = fb.fb_draw_i64(rx, cy, rseq, theme.c_ring(), sc)
+        rx = fb.fb_draw_str(rx, cy, " drop=", theme.c_text_dim(), sc)
+        dc = theme.c_ok()
+        if drp > 0 { dc = theme.c_err() }
+        rx = fb.fb_draw_i64(rx, cy, drp, dc, sc)
+        rx = fb.fb_draw_str(rx, cy, " cp=", theme.c_text_dim(), sc)
+        fb.fb_draw_i64(rx, cy, cps, theme.c_json(), sc)
+        cy += lh + 6 * sc
+        slots_vis = (plen - 64) / 128
+        if slots_vis > rseq { slots_vis = rseq }
+        for si in 0..slots_vis {
+            if cy + lh > y + h - 10 * sc { break }
+            rp = pp + 64 + si * 128
+            ek = atomic.load(rp + 16)
+            eln = atomic.load(rp + 24)
+            eva = atomic.load(rp + 32)
+            evb = atomic.load(rp + 40)
+            eml = atomic.load(rp + 48)
+            if eml > 72 { eml = 72 }
+            ec = theme.c_text_dim()
+            et = "[EVT]"
+            if ek == 1 { ec = theme.c_accent() }
+            if ek == 1 { et = "[BEG]" }
+            if ek == 2 { ec = theme.c_ok() }
+            if ek == 2 { et = "[END]" }
+            if ek == 3 { ec = theme.c_core() }
+            if ek == 3 { et = "[FN+]" }
+            if ek == 4 { ec = theme.c_core() }
+            if ek == 4 { et = "[FN-]" }
+            if ek == 5 { ec = theme.c_num() }
+            if ek == 5 { et = "[VAR]" }
+            if ek == 6 { ec = theme.c_dir() }
+            if ek == 6 { et = "[BRN]" }
+            if ek == 7 { ec = theme.c_ring() }
+            if ek == 7 { et = "[LOG]" }
+            if ek == 8 { ec = theme.c_json() }
+            if ek == 8 { et = "[CKP]" }
+            if ek == 9 { ec = theme.c_err() }
+            if ek == 9 { et = "[ERR]" }
+            lx = fb.fb_draw_str(x + pad, cy, et, ec, sc)
+            lx = fb.fb_draw_str(lx + 6 * sc, cy, "L", theme.c_text_muted(), sc)
+            lx = fb.fb_draw_i64(lx, cy, eln, theme.c_text_muted(), sc)
+            lx = fb.fb_draw_mem(lx + 8 * sc, cy, rp + 56, eml, theme.c_text(), sc)
+            lx = fb.fb_draw_str(lx + 8 * sc, cy, "a=", theme.c_text_muted(), sc)
+            lx = fb.fb_draw_i64(lx, cy, eva, theme.c_text_dim(), sc)
+            lx = fb.fb_draw_str(lx + 6 * sc, cy, "b=", theme.c_text_muted(), sc)
+            fb.fb_draw_i64(lx, cy, evb, theme.c_text_dim(), sc)
+            cy += lh
+        }
+        fb.fb_clip_reset()
+        return
+    }
+    if knd == 5 and plen >= 64 {
+        rslots = vfs.v_prev_meta(4)
+        rseq = vfs.v_prev_meta(5)
+        rx = fb.fb_draw_str(x + pad, cy, "slots: ", theme.c_text_dim(), sc)
+        rx = fb.fb_draw_i64(rx, cy, rslots, theme.c_ring(), sc)
+        rx = fb.fb_draw_str(rx, cy, "  write_seq: ", theme.c_text_dim(), sc)
+        fb.fb_draw_i64(rx, cy, rseq, theme.c_ring(), sc)
+        cy += lh + 6 * sc
+        slots_vis = (plen - 64) / 128
+        if slots_vis > rseq { slots_vis = rseq }
+        pp = vfs.v_prev_ptr()
+        for si in 0..slots_vis {
+            if cy + lh > y + h - 10 * sc { break }
+            rp = pp + 64 + si * 128
+            lvl = atomic.load(rp + 8)
+            hv = atomic.load(rp + 16)
+            val = atomic.load(rp + 24)
+            ml = atomic.load(rp + 32)
+            if ml > 88 { ml = 88 }
+            lc = theme.c_text_dim()
+            lt = "[DBG]"
+            if lvl == 1 { lc = theme.c_ok() }
+            if lvl == 1 { lt = "[INF]" }
+            if lvl == 2 { lc = theme.c_warn() }
+            if lvl == 2 { lt = "[WRN]" }
+            if lvl >= 3 { lc = theme.c_err() }
+            if lvl >= 3 { lt = "[ERR]" }
+            lx = fb.fb_draw_str(x + pad, cy, lt, lc, sc)
+            lx = fb.fb_draw_mem(lx + 8 * sc, cy, rp + 40, ml, theme.c_text(), sc)
+            if hv == 1 {
+                lx = fb.fb_draw_str(lx, cy, "=", theme.c_text_dim(), sc)
+                fb.fb_draw_i64(lx, cy, val, theme.c_num(), sc)
+            }
+            cy += lh
+        }
+        fb.fb_clip_reset()
+        return
+    }
+    if knd == 8 {
+        pp = vfs.v_prev_ptr()
+        bytes_per_row = 12
+        row = 0
+        loop row * bytes_per_row < plen and cy + lh < y + h - 8 * sc {
+            off = row * bytes_per_row
+            _draw_hex_byte(x + pad, cy, (off >> 8) & 255, theme.c_text_muted(), sc)
+            _draw_hex_byte(x + pad + 16 * sc, cy, off & 255, theme.c_text_muted(), sc)
+            hx = x + pad + 44 * sc
+            ax = hx + bytes_per_row * 22 * sc + 8 * sc
+            for bi in 0..bytes_per_row {
+                if off + bi < plen {
+                    bv = arena.rd8(pp + off + bi)
+                    _draw_hex_byte(hx + bi * 22 * sc, cy, bv, theme.c_bin(), sc)
+                    ac = bv
+                    if ac < 32 or ac > 126 { ac = 46 }
+                    fb.fb_draw_char(ax + bi * 8 * sc, cy, ac, theme.c_text_dim(), sc)
+                }
+            }
+            cy += lh
+            row += 1
+        }
+        fb.fb_clip_reset()
+        return
+    }
+    pp = vfs.v_prev_ptr()
+    i = 0
+    ln = 1
+    loop i < plen and cy + lh < y + h - 8 * sc {
+        ls = i
+        loop i < plen and arena.rd8(pp + i) != 10 { i += 1 }
+        ll = i - ls
+        if ll > 0 and arena.rd8(pp + ls + ll - 1) == 13 { ll -= 1 }
+        fb.fb_draw_i64(x + pad, cy, ln, theme.c_text_muted(), sc)
+        if knd == 7 {
+            fb.fb_draw_mem(x + pad + 34 * sc, cy, pp + ls, ll, theme.c_text(), sc)
+        } else {
+            _draw_code_line(x + pad + 34 * sc, cy, pp + ls, ll, x + w - pad, knd, sc)
+        }
+        cy += lh
+        ln += 1
+        if i < plen and arena.rd8(pp + i) == 10 { i += 1 }
+    }
+    fb.fb_clip_reset()
+}
+
+@no_alloc
+fn _draw_palette_overlay(fw: i64, fh: i64, sc: i64) {
+    pw = 620 * sc
+    ph = 330 * sc
+    if pw > fw - 40 * sc { pw = fw - 40 * sc }
+    px = (fw - pw) / 2
+    py = fh / 6
+    fb.fb_fill_rect(px - 6 * sc, py - 6 * sc, pw + 12 * sc, ph + 12 * sc, theme.c_overlay())
+    fb.fb_fill_rect(px, py, pw, ph, theme.c_palette())
+    fb.fb_stroke_rect(px, py, pw, ph, theme.c_border_active())
+    _hit_add(px, py, pw, ph, 50, 0)
+    pad = 16 * sc
+    fb.fb_fill_rect(px + 1, py + 1, pw - 2, 42 * sc, theme.c_panel_active())
+    fb.fb_draw_str(px + pad, py + 13 * sc, "> strata ", theme.c_accent(), sc)
+    fb.fb_draw_str(px + pad + 72 * sc, py + 13 * sc, "_", theme.c_text(), sc)
+    fb.fb_draw_str(px + pw - 90 * sc, py + 13 * sc, "Ctrl+P", theme.c_text_muted(), sc)
+    fb.fb_hline(px + 1, py + 43 * sc, pw - 2, theme.c_border())
+
+    ry = py + 52 * sc
+    rh = 34 * sc
+    for i in 0..8 {
+        bg = theme.c_palette()
+        if i == 0 or _is_hovered(px + 8 * sc, ry, pw - 16 * sc, rh) == 1 { bg = theme.c_cursor() }
+        fb.fb_fill_rect(px + 8 * sc, ry, pw - 16 * sc, rh, bg)
+        _hit_add(px + 8 * sc, ry, pw - 16 * sc, rh, 51 + i, i)
+        lbl = "Tools: Open external app from strcomander.toml"
+        key = "EX"
+        if i == 0 { lbl = "Strata: Check active project (strata check)" }
+        if i == 0 { key = "C" }
+        if i == 1 { lbl = "Strata: Run tests (strata test)" }
+        if i == 1 { key = "T" }
+        if i == 2 { lbl = "Strata: Build native binary (strata build)" }
+        if i == 2 { key = "B" }
+        if i == 3 { lbl = "Strata: X-Ray binary & AVX2 report" }
+        if i == 3 { key = "X" }
+        if i == 4 { lbl = "Inspector: Toggle Quick-View (Ctrl+Q)" }
+        if i == 4 { key = "^Q" }
+        if i == 5 { lbl = "Editor: Open JSON formatter / validator (F4)" }
+        if i == 5 { key = "F4" }
+        if i == 6 { lbl = "Log: Tail /dev/shm/stc.ring live" }
+        if i == 6 { key = "LG" }
+        fb.fb_draw_str(px + pad, ry + (rh - 16 * sc) / 2, lbl, theme.c_text(), sc)
+        _draw_pill(px + pw - 54 * sc, ry + 5 * sc, rh - 10 * sc, key, theme.c_key_bg(), theme.c_text_dim(), theme.c_border(), sc)
+        ry += rh
+    }
+}
+
+@no_alloc
+fn _draw_proc_bar(x: i64, y: i64, w: i64, h: i64, sc: i64) {
+    st = ops.ops_proc_meta(1)
+    bd = theme.c_border_active()
+    st_col = theme.c_text_dim()
+    st_lbl = "EXITED"
+    if st == 1 {
+        st_col = theme.c_ok()
+        st_lbl = "RUNNING"
+        bd = theme.c_ok()
+    } else if st == 2 {
+        st_col = theme.c_warn()
+        st_lbl = "PAUSED"
+        bd = theme.c_warn()
+    } else if st == 4 {
+        st_col = theme.c_err()
+        st_lbl = "DENIED"
+        bd = theme.c_err()
+    }
+    fb.fb_fill_rect(x, y, w, h, theme.c_panel_active())
+    fb.fb_stroke_rect(x, y, w, h, bd)
+    pad = 12 * sc
+    r1_h = 30 * sc
+    fb.fb_fill_rect(x + 1, y + 1, w - 2, r1_h, theme.c_tab_active())
+    fb.fb_hline(x + 1, y + r1_h, w - 2, theme.c_border())
+
+    t1 = y + (r1_h - 16 * sc) / 2
+    cx = fb.fb_draw_str(x + pad, t1, "STRATA DEV", theme.c_accent(), sc)
+    cx = fb.fb_draw_str(cx + 12 * sc, t1, "| ", theme.c_text_muted(), sc)
+    if ops.ops_proc_meta(6) > 0 {
+        cx = fb.fb_draw_mem(cx, t1, ops.ops_proc_name_ptr(), ops.ops_proc_meta(6), theme.c_text(), sc)
+    } else {
+        cx = fb.fb_draw_str(cx, t1, "process", theme.c_text(), sc)
+    }
+    cx = fb.fb_draw_str(cx + 16 * sc, t1, "PID:", theme.c_text_dim(), sc)
+    cx = fb.fb_draw_i64(cx, t1, ops.ops_proc_meta(2), theme.c_text(), sc)
+    # Status dot + label
+    fb.fb_fill_rect(cx + 16 * sc, y + 11 * sc, 8 * sc, 8 * sc, st_col)
+    cx = fb.fb_draw_str(cx + 28 * sc, t1, st_lbl, st_col, sc)
+    cx = fb.fb_draw_str(cx + 18 * sc, t1, "UPTIME:", theme.c_text_dim(), sc)
+    up = ops.ops_proc_meta(3)
+    mm = (up / 60) % 60
+    ss = up % 60
+    hh = up / 3600
+    if hh < 10 { cx = fb.fb_draw_str(cx, t1, "0", theme.c_text(), sc) }
+    cx = fb.fb_draw_i64(cx, t1, hh, theme.c_text(), sc)
+    cx = fb.fb_draw_str(cx, t1, ":", theme.c_text_dim(), sc)
+    if mm < 10 { cx = fb.fb_draw_str(cx, t1, "0", theme.c_text(), sc) }
+    cx = fb.fb_draw_i64(cx, t1, mm, theme.c_text(), sc)
+    cx = fb.fb_draw_str(cx, t1, ":", theme.c_text_dim(), sc)
+    if ss < 10 { cx = fb.fb_draw_str(cx, t1, "0", theme.c_text(), sc) }
+    fb.fb_draw_i64(cx, t1, ss, theme.c_text(), sc)
+
+    # Right-side process lifecycle controls (all call `strata dev proc ... --json`)
+    bx = x + w - pad
+    bw = 74 * sc
+    bx -= bw
+    _draw_pill_hit(bx, y + 4 * sc, r1_h - 8 * sc, "DETACH", theme.c_key_bg(), theme.c_text_dim(), theme.c_border(), sc, 87, 0)
+    bx -= 6 * sc + 56 * sc
+    _draw_pill_hit(bx, y + 4 * sc, r1_h - 8 * sc, "KILL", theme.c_key_bg(), theme.c_err(), theme.c_border(), sc, 86, 0)
+    bx -= 6 * sc + 56 * sc
+    _draw_pill_hit(bx, y + 4 * sc, r1_h - 8 * sc, "STOP", theme.c_key_bg(), theme.c_warn(), theme.c_border(), sc, 85, 0)
+    bx -= 6 * sc + 58 * sc
+    _draw_pill_hit(bx, y + 4 * sc, r1_h - 8 * sc, "LAST", theme.c_key_bg(), theme.c_toml(), theme.c_border(), sc, 84, 0)
+    bx -= 6 * sc + 80 * sc
+    _draw_pill_hit(bx, y + 4 * sc, r1_h - 8 * sc, "RESTART", theme.c_key_bg(), theme.c_accent(), theme.c_border(), sc, 83, 0)
+    bx -= 6 * sc + 74 * sc
+    if st == 2 {
+        _draw_pill_hit(bx, y + 4 * sc, r1_h - 8 * sc, "CONT", theme.c_accent_bg(), theme.c_ok(), theme.c_ok(), sc, 82, 0)
+    } else {
+        _draw_pill_hit(bx, y + 4 * sc, r1_h - 8 * sc, "PAUSE", theme.c_key_bg(), theme.c_warn(), theme.c_border(), sc, 81, 0)
+    }
+    bx -= 6 * sc + 52 * sc
+    _draw_pill_hit(bx, y + 4 * sc, r1_h - 8 * sc, "RUN", theme.c_accent_bg(), theme.c_ok(), theme.c_border(), sc, 80, 0)
+
+    # Row 2: metrics OR --protect denial reason
+    t2 = y + r1_h + (h - r1_h - 16 * sc) / 2
+    if st == 4 and ops.ops_proc_meta(9) > 0 {
+        mx = fb.fb_draw_str(x + pad, t2, "BLOCKED: ", theme.c_err(), sc)
+        fb.fb_draw_mem(mx, t2, ops.ops_proc_err_ptr(), ops.ops_proc_meta(9), theme.c_text(), sc)
+    } else {
+        mx = fb.fb_draw_str(x + pad, t2, "RAM: ", theme.c_text_dim(), sc)
+        rss = ops.ops_proc_meta(4)
+        if rss >= 1024 {
+            mx = fb.fb_draw_i64(mx, t2, rss / 1024, theme.c_text(), sc)
+            mx = fb.fb_draw_str(mx, t2, " MB", theme.c_text_dim(), sc)
+        } else {
+            mx = fb.fb_draw_i64(mx, t2, rss, theme.c_text(), sc)
+            mx = fb.fb_draw_str(mx, t2, " KB", theme.c_text_dim(), sc)
+        }
+        mx = fb.fb_draw_str(mx + 22 * sc, t2, "THREADS: ", theme.c_text_dim(), sc)
+        mx = fb.fb_draw_i64(mx, t2, ops.ops_proc_meta(5), theme.c_text(), sc)
+        mx = fb.fb_draw_str(mx + 22 * sc, t2, "PROFILE: ", theme.c_text_dim(), sc)
+        if ops.ops_proc_meta(8) > 0 {
+            mx = fb.fb_draw_mem(mx, t2, ops.ops_proc_prof_ptr(), ops.ops_proc_meta(8), theme.c_ring(), sc)
+        } else {
+            mx = fb.fb_draw_str(mx, t2, "none", theme.c_text_muted(), sc)
+        }
+        mx = fb.fb_draw_str(mx + 22 * sc, t2, "SESSION: ", theme.c_text_dim(), sc)
+        if ops.ops_proc_meta(7) > 0 {
+            mx = fb.fb_draw_mem(mx, t2, ops.ops_proc_sid_ptr(), ops.ops_proc_meta(7), theme.c_json(), sc)
+        }
+        if ops.ops_proc_meta(10) == 1 {
+            fb.fb_draw_str(mx + 22 * sc, t2, "PREV: ready", theme.c_toml(), sc)
+        }
+        fb.fb_draw_str(x + w - 260 * sc, t2, "prod --protect: non-dumpable", theme.c_text_muted(), sc)
+    }
+}
+
+@no_alloc
+fn _draw_console_panel(x: i64, y: i64, w: i64, h: i64, sc: i64) {
+    fb.fb_fill_rect(x, y, w, h, theme.c_panel())
+    fb.fb_stroke_rect(x, y, w, h, theme.c_border_active())
+    fb.fb_clip_set(x + 1, y + 1, w - 2, h - 2)
+    pad = 12 * sc
+    hdr_h = 26 * sc
+    fb.fb_fill_rect(x + 1, y + 1, w - 2, hdr_h, theme.c_tab_active())
+    rc = ops.ops_rc()
+    tc = theme.c_ok()
+    badge = "EXIT 0"
+    if rc != 0 { tc = theme.c_err() }
+    if rc != 0 { badge = "ERR" }
+    tx = fb.fb_draw_str(x + pad, y + (hdr_h - 16 * sc) / 2, "OUTPUT: ", theme.c_accent(), sc)
+    fb.fb_draw_mem(tx, y + (hdr_h - 16 * sc) / 2, ops.ops_title_ptr(), ops.ops_title_len(), theme.c_text(), sc)
+    bx = x + w - 128 * sc
+    _draw_pill(bx, y + 3 * sc, hdr_h - 6 * sc, badge, theme.c_key_bg(), tc, theme.c_border(), sc)
+    _draw_pill_hit(x + w - 40 * sc, y + 3 * sc, hdr_h - 6 * sc, "X", theme.c_key_bg(), theme.c_text_dim(), theme.c_border(), sc, 40, 0)
+    fb.fb_hline(x + 1, y + hdr_h, w - 2, theme.c_border())
+
+    op = ops.ops_out_ptr()
+    olen = ops.ops_out_len()
+    cy = y + hdr_h + 6 * sc
+    lh = 18 * sc
+    i = 0
+    loop i < olen and cy + lh <= y + h - 4 * sc {
+        ls = i
+        loop i < olen and arena.rd8(op + i) != 10 { i += 1 }
+        ll = i - ls
+        if ll > 0 and arena.rd8(op + ls + ll - 1) == 13 { ll -= 1 }
+        fb.fb_draw_mem(x + pad, cy, op + ls, ll, theme.c_text(), sc)
+        cy += lh
+        if i < olen and arena.rd8(op + i) == 10 { i += 1 }
+    }
+    fb.fb_clip_reset()
+}
+
+@no_alloc
+fn _draw_editor_view(x: i64, y: i64, w: i64, h: i64, sc: i64) {
+    fb.fb_fill_rect(x, y, w, h, theme.c_panel())
+    fb.fb_stroke_rect(x, y, w, h, theme.c_border_active())
+    fb.fb_clip_set(x + 1, y + 1, w - 2, h - 2)
+    pad = 14 * sc
+    hdr_h = 30 * sc
+    stat_h = 26 * sc
+    fb.fb_fill_rect(x + 1, y + 1, w - 2, hdr_h, theme.c_tab_active())
+    tx = fb.fb_draw_str(x + pad, y + (hdr_h - 16 * sc) / 2, "EDITOR [F4]  ", theme.c_accent(), sc)
+    tx = fb.fb_draw_mem(tx, y + (hdr_h - 16 * sc) / 2, editor.ed_path_ptr(), editor.ed_meta(6), theme.c_text(), sc)
+    if editor.ed_meta(4) == 1 {
+        fb.fb_draw_str(tx + 12 * sc, y + (hdr_h - 16 * sc) / 2, "[MODIFIED]", theme.c_warn(), sc)
+    }
+    knd = editor.ed_meta(3)
+    if knd == 4 {
+        if editor.ed_meta(5) == 1 {
+            _draw_pill(x + w - 98 * sc, y + 4 * sc, hdr_h - 8 * sc, "JSON OK", theme.c_key_bg(), theme.c_ok(), theme.c_border(), sc)
+        } else {
+            _draw_pill(x + w - 106 * sc, y + 4 * sc, hdr_h - 8 * sc, "BAD JSON", theme.c_key_bg(), theme.c_err(), theme.c_border(), sc)
+        }
+    } else if knd == 3 {
+        _draw_pill(x + w - 90 * sc, y + 4 * sc, hdr_h - 8 * sc, "STRATA", theme.c_key_bg(), theme.c_core(), theme.c_border(), sc)
+    } else if knd == 6 {
+        _draw_pill(x + w - 76 * sc, y + 4 * sc, hdr_h - 8 * sc, "TOML", theme.c_key_bg(), theme.c_toml(), theme.c_border(), sc)
+    }
+    fb.fb_hline(x + 1, y + hdr_h, w - 2, theme.c_border())
+
+    bp = editor.ed_ptr()
+    blen = editor.ed_meta(0)
+    cur_line = editor.ed_meta(7)
+    cur_col = editor.ed_meta(8)
+    scroll = editor.ed_meta(2)
+    cy = y + hdr_h + 6 * sc
+    lh = 19 * sc
+    i = 0
+    ln = 1
+    loop i <= blen and cy + lh <= y + h - stat_h - 4 * sc {
+        ls = i
+        loop i < blen and arena.rd8(bp + i) != 10 { i += 1 }
+        ll = i - ls
+        if ll > 0 and arena.rd8(bp + ls + ll - 1) == 13 { ll -= 1 }
+        if ln > scroll {
+            if ln == cur_line {
+                fb.fb_fill_rect(x + 2, cy - 1 * sc, w - 4, lh, theme.c_cursor_dim())
+            }
+            lc = theme.c_text_muted()
+            if ln == cur_line { lc = theme.c_accent() }
+            fb.fb_draw_i64(x + pad, cy, ln, lc, sc)
+            tx0 = x + pad + 44 * sc
+            if knd == 7 {
+                fb.fb_draw_mem(tx0, cy, bp + ls, ll, theme.c_text(), sc)
+            } else {
+                _draw_code_line(tx0, cy, bp + ls, ll, x + w - pad, knd, sc)
+            }
+            if ln == cur_line {
+                cx_pos = tx0 + (cur_col - 1) * 8 * sc - 2 * sc
+                fb.fb_fill_rect(cx_pos, cy, 2 * sc, 16 * sc, theme.c_accent())
+            }
+            cy += lh
+        }
+        if i >= blen { break }
+        ln += 1
+        i += 1
+    }
+
+    sy = y + h - stat_h
+    fb.fb_fill_rect(x + 1, sy, w - 2, stat_h, theme.c_header())
+    fb.fb_hline(x + 1, sy, w - 2, theme.c_border())
+    sty = sy + (stat_h - 16 * sc) / 2
+    sx = fb.fb_draw_str(x + pad, sty, "Ln ", theme.c_text_dim(), sc)
+    sx = fb.fb_draw_i64(sx, sty, cur_line, theme.c_text(), sc)
+    sx = fb.fb_draw_str(sx, sty, ", Col ", theme.c_text_dim(), sc)
+    sx = fb.fb_draw_i64(sx, sty, cur_col, theme.c_text(), sc)
+    sx = fb.fb_draw_str(sx, sty, "  |  ", theme.c_text_muted(), sc)
+    sx = fb.fb_draw_i64(sx, sty, blen, theme.c_text(), sc)
+    fb.fb_draw_str(sx, sty, " B", theme.c_text_dim(), sc)
+    _draw_pill_hit(x + w - 224 * sc, sy + 2 * sc, stat_h - 4 * sc, "Ctrl+S Save", theme.c_key_bg(), theme.c_ok(), theme.c_border(), sc, 70, 0)
+    _draw_pill_hit(x + w - 104 * sc, sy + 2 * sc, stat_h - 4 * sc, "Esc Close", theme.c_key_bg(), theme.c_text_dim(), theme.c_border(), sc, 71, 0)
+    fb.fb_clip_reset()
+}
+
+@no_alloc
+fn _draw_tools_overlay(fw: i64, fh: i64, sc: i64) {
+    ops.ops_load_config()
+    pw = 680 * sc
+    ph = 340 * sc
+    if pw > fw - 40 * sc { pw = fw - 40 * sc }
+    px = (fw - pw) / 2
+    py = fh / 6
+    fb.fb_fill_rect(px - 6 * sc, py - 6 * sc, pw + 12 * sc, ph + 12 * sc, theme.c_overlay())
+    fb.fb_fill_rect(px, py, pw, ph, theme.c_palette())
+    fb.fb_stroke_rect(px, py, pw, ph, theme.c_border_active())
+    _hit_add(px, py, pw, ph, 60, 0)
+    pad = 16 * sc
+    fb.fb_fill_rect(px + 1, py + 1, pw - 2, 42 * sc, theme.c_panel_active())
+    fb.fb_draw_str(px + pad, py + 13 * sc, "EXTERNAL TOOLS  (strcomander.toml)", theme.c_accent(), sc)
+    fb.fb_draw_str(px + pw - 90 * sc, py + 13 * sc, "Ctrl+T", theme.c_text_muted(), sc)
+    fb.fb_hline(px + 1, py + 43 * sc, pw - 2, theme.c_border())
+
+    sx = fb.fb_draw_str(px + pad, py + 52 * sc, "strata bin: ", theme.c_text_dim(), sc)
+    fb.fb_draw_mem(sx, py + 52 * sc, ops.ops_strata_bin_ptr(), ops.ops_strata_bin_len(), theme.c_ring(), sc)
+    ry = py + 80 * sc
+    rh = 30 * sc
+    cnt = ops.ops_tool_count()
+    sel = ops.ops_tool_sel()
+    for i in 0..cnt {
+        bg = theme.c_palette()
+        if i == sel or _is_hovered(px + 8 * sc, ry, pw - 16 * sc, rh) == 1 { bg = theme.c_cursor() }
+        fb.fb_fill_rect(px + 8 * sc, ry, pw - 16 * sc, rh, bg)
+        _hit_add(px + 8 * sc, ry, pw - 16 * sc, rh, 61 + i, i)
+        ty = ry + (rh - 16 * sc) / 2
+        fb.fb_draw_mem(px + pad, ty, ops.ops_tool_name_ptr(i), ops.ops_tool_name_len(i), theme.c_json(), sc)
+        fb.fb_draw_mem(px + pad + 132 * sc, ty, ops.ops_tool_cmd_ptr(i), ops.ops_tool_cmd_len(i), theme.c_text(), sc)
+        ry += rh
+    }
+    fb.fb_draw_str(px + pad, py + ph - 26 * sc, "Enter Launch Detached  |  Up/Down Select  |  Esc Close", theme.c_text_dim(), sc)
+}
+
+@no_alloc
+fn render_frame() -> i64 {
+    _hit_clear()
+    fw = fb.fb_w()
+    fh = fb.fb_h()
+    sc = fb.fb_scale()
+    fb.fb_clip_reset()
+    fb.fb_fill_rect(0, 0, fw, fh, theme.c_bg())
+
+    top_h = 46 * sc
+    bot_h = 34 * sc
+    gap = 8 * sc
+
+    fb.fb_fill_rect(0, 0, fw, top_h, theme.c_topbar())
+    fb.fb_hline(0, top_h - 1, fw, theme.c_border())
+    icons.ic_draw_strata_26(12 * sc, 10 * sc, sc)
+    tx = fb.fb_draw_str(46 * sc, 15 * sc, "STRATA", theme.c_text(), sc)
+    tx = fb.fb_draw_str(tx + 8 * sc, 15 * sc, "COMMANDER", theme.c_accent(), sc)
+
+    px = tx + 24 * sc
+    if vfs.v_pget(g_active_pane, 6) == 1 {
+        px += _draw_pill_hit(px, 9 * sc, 28 * sc, "Check", theme.c_accent_bg(), theme.c_accent(), theme.c_border_active(), sc, 1, 0) + 6 * sc
+        px += _draw_pill_hit(px, 9 * sc, 28 * sc, "Test", theme.c_key_bg(), theme.c_ok(), theme.c_border(), sc, 2, 1) + 6 * sc
+        px += _draw_pill_hit(px, 9 * sc, 28 * sc, "Build", theme.c_key_bg(), theme.c_core(), theme.c_border(), sc, 3, 2) + 6 * sc
+        px += _draw_pill_hit(px, 9 * sc, 28 * sc, "Run", theme.c_key_bg(), theme.c_text(), theme.c_border(), sc, 4, 3) + 6 * sc
+        px += _draw_pill_hit(px, 9 * sc, 28 * sc, "X-Ray", theme.c_key_bg(), theme.c_json(), theme.c_border(), sc, 5, 4) + 6 * sc
+        px += _draw_pill_hit(px, 9 * sc, 28 * sc, "Dev", theme.c_accent_bg(), theme.c_ring(), theme.c_border(), sc, 6, 5) + 6 * sc
+    }
+    px += _draw_pill_hit(px, 9 * sc, 28 * sc, "Proc", theme.c_key_bg(), theme.c_ok(), theme.c_border(), sc, 88, 0) + 6 * sc
+    _draw_pill_hit(px, 9 * sc, 28 * sc, "Tools", theme.c_key_bg(), theme.c_toml(), theme.c_border(), sc, 7, 0)
+
+    rx = fw - 12 * sc
+    res_lbl = "1600x900"
+    if fw >= 3840 { res_lbl = "4K 3840x2160" }
+    if fw >= 2560 and fw < 3840 { res_lbl = "2K 2560x1440" }
+    if fw >= 1920 and fw < 2560 { res_lbl = "FHD 1920x1080" }
+    rw = res_lbl.len * 8 * sc + 20 * sc
+    _draw_pill(rx - rw, 9 * sc, 28 * sc, res_lbl, theme.c_key_bg(), theme.c_ring(), theme.c_border(), sc)
+    rx -= rw + 8 * sc
+    iw = 112 * sc
+    ibg = theme.c_key_bg()
+    if g_show_inspector == 1 { ibg = theme.c_accent_bg() }
+    _draw_pill_hit(rx - iw, 9 * sc, 28 * sc, "Ctrl+Q View", ibg, theme.c_text(), theme.c_border(), sc, 9, 0)
+    rx -= iw + 8 * sc
+    pw_btn = 136 * sc
+    _draw_pill_hit(rx - pw_btn, 9 * sc, 28 * sc, "Ctrl+P Palette", theme.c_key_bg(), theme.c_text(), theme.c_border(), sc, 8, 0)
+
+    wy = top_h + gap
+    wh = fh - top_h - bot_h - gap * 2
+    usable_w = fw - gap * 2
+    if ops.ops_proc_meta(0) == 1 and g_view_mode != 1 {
+        pb_h = 56 * sc
+        _draw_proc_bar(gap, wy, usable_w, pb_h, sc)
+        wy += pb_h + gap
+        wh -= pb_h + gap
+    }
+    if g_view_mode == 1 {
+        _draw_editor_view(gap, wy, usable_w, wh, sc)
+    } else {
+        main_h = wh
+        if g_show_console == 1 and ops.ops_has_out() == 1 {
+            con_h = 200 * sc
+            if con_h > wh / 3 { con_h = wh / 3 }
+            main_h = wh - con_h - gap
+            _draw_console_panel(gap, wy + main_h + gap, usable_w, con_h, sc)
+        }
+        if g_show_inspector == 1 and fw >= 1100 {
+            ins_w = usable_w / 3
+            pane_w = (usable_w - ins_w - gap * 2) / 2
+            _draw_panel(0, gap, wy, pane_w, main_h, sc)
+            _draw_panel(1, gap + pane_w + gap, wy, pane_w, main_h, sc)
+            _draw_inspector(gap + (pane_w + gap) * 2, wy, usable_w - (pane_w + gap) * 2, main_h, sc)
+        } else {
+            pane_w = (usable_w - gap) / 2
+            _draw_panel(0, gap, wy, pane_w, main_h, sc)
+            _draw_panel(1, gap + pane_w + gap, wy, usable_w - pane_w - gap, main_h, sc)
+        }
+    }
+
+    by = fh - bot_h
+    fb.fb_fill_rect(0, by, fw, bot_h, theme.c_topbar())
+    fb.fb_hline(0, by, fw, theme.c_border())
+    bx = 10 * sc
+    for fi in 0..8 {
+        kl = "F10 Quit"
+        if fi == 0 { kl = "F3 View" }
+        if fi == 1 { kl = "F4 Edit" }
+        if fi == 2 { kl = "F5 Copy" }
+        if fi == 3 { kl = "F6 Move" }
+        if fi == 4 { kl = "F7 Mkdir" }
+        if fi == 5 { kl = "F8 Del" }
+        if fi == 6 { kl = "Tab Pane" }
+        bx += _draw_pill_hit(bx, by + 5 * sc, bot_h - 10 * sc, kl, theme.c_key_bg(), theme.c_text_dim(), theme.c_border(), sc, 10 + fi, fi) + 6 * sc
+    }
+    fb.fb_draw_str(fw - 188 * sc, by + 9 * sc, "zero-libc | zero-heap", theme.c_text_muted(), sc)
+
+    if g_show_palette == 1 {
+        _draw_palette_overlay(fw, fh, sc)
+    }
+    if g_view_mode == 2 {
+        _draw_tools_overlay(fw, fh, sc)
+    }
+    return 0
+}
+
+@no_alloc
+fn _run_palette_item(idx: i64) -> i64 {
+    g_show_palette = 0
+    if idx == 0 {
+        ops.ops_run_strata_action(0, g_active_pane)
+        g_show_console = 1
+        return 1
+    }
+    if idx == 1 {
+        ops.ops_run_strata_action(1, g_active_pane)
+        g_show_console = 1
+        return 1
+    }
+    if idx == 2 {
+        ops.ops_run_strata_action(2, g_active_pane)
+        g_show_console = 1
+        return 1
+    }
+    if idx == 3 {
+        ops.ops_run_strata_action(4, g_active_pane)
+        g_show_console = 1
+        return 1
+    }
+    if idx == 4 {
+        g_show_inspector = 1 - g_show_inspector
+        return 1
+    }
+    if idx == 5 {
+        if editor.ed_open_selected(g_active_pane) >= 0 { g_view_mode = 1 }
+        return 1
+    }
+    if idx == 7 {
+        g_view_mode = 2
+        return 1
+    }
+    return 1
+}
+
+@no_alloc
+fn ui_handle_click(mx: i64, my: i64, now_ms: i64) -> i64 {
+    found_act = 0
+    found_arg = 0
+    i = g_hit_cnt - 1
+    loop i >= 0 {
+        hx = _hit_get(i, 0)
+        hy = _hit_get(i, 1)
+        hw = _hit_get(i, 2)
+        hh = _hit_get(i, 3)
+        if mx >= hx and mx < hx + hw and my >= hy and my < hy + hh {
+            found_act = _hit_get(i, 4)
+            found_arg = _hit_get(i, 5)
+            break
+        }
+        i -= 1
+    }
+    # Clicking outside an open modal dismisses it cleanly
+    if g_view_mode == 2 {
+        if found_act >= 61 and found_act <= 68 {
+            ops.ops_set_tool_sel(found_arg)
+            ops.ops_launch_tool_detached(found_arg)
+            g_view_mode = 0
+            g_show_console = 1
+            return 1
+        }
+        if found_act != 60 {
+            g_view_mode = 0
+            return 1
+        }
+        return 0
+    }
+    if g_show_palette == 1 {
+        if found_act >= 51 and found_act <= 58 {
+            return _run_palette_item(found_arg)
+        }
+        if found_act != 50 {
+            g_show_palette = 0
+            return 1
+        }
+        return 0
+    }
+    if found_act == 0 { return 0 }
+    if found_act == 70 {
+        editor.ed_save()
+        return 1
+    }
+    if found_act == 71 {
+        g_view_mode = 0
+        vfs.v_load_preview(g_active_pane)
+        return 1
+    }
+    if found_act == 80 or found_act == 88 {
+        ops.ops_proc_start_selected(g_active_pane)
+        return 1
+    }
+    if found_act == 81 {
+        ops.ops_proc_cmd("pause")
+        return 1
+    }
+    if found_act == 82 {
+        ops.ops_proc_cmd("resume")
+        return 1
+    }
+    if found_act == 83 {
+        ops.ops_proc_cmd("restart")
+        return 1
+    }
+    if found_act == 84 {
+        ops.ops_proc_cmd("last")
+        return 1
+    }
+    if found_act == 85 {
+        ops.ops_proc_cmd("stop")
+        return 1
+    }
+    if found_act == 86 {
+        ops.ops_proc_cmd("kill")
+        return 1
+    }
+    if found_act == 87 {
+        ops.ops_proc_cmd("detach")
+        return 1
+    }
+    if found_act >= 1 and found_act <= 6 {
+        ops.ops_run_strata_action(found_arg, g_active_pane)
+        g_show_console = 1
+        return 1
+    }
+    if found_act == 7 {
+        g_view_mode = 2
+        return 1
+    }
+    if found_act == 8 {
+        g_show_palette = 1 - g_show_palette
+        return 1
+    }
+    if found_act == 9 or found_act == 10 {
+        g_show_inspector = 1 - g_show_inspector
+        return 1
+    }
+    if found_act == 11 {
+        if editor.ed_open_selected(g_active_pane) >= 0 { g_view_mode = 1 }
+        return 1
+    }
+    if found_act == 12 {
+        ops.ops_do_pane_op(5, g_active_pane, 1 - g_active_pane)
+        g_show_console = 1
+        return 1
+    }
+    if found_act == 13 {
+        ops.ops_do_pane_op(6, g_active_pane, 1 - g_active_pane)
+        g_show_console = 1
+        return 1
+    }
+    if found_act == 14 {
+        ops.ops_do_pane_op(7, g_active_pane, 1 - g_active_pane)
+        g_show_console = 1
+        return 1
+    }
+    if found_act == 15 {
+        ops.ops_do_pane_op(8, g_active_pane, 1 - g_active_pane)
+        g_show_console = 1
+        return 1
+    }
+    if found_act == 16 {
+        g_active_pane = 1 - g_active_pane
+        vfs.v_load_preview(g_active_pane)
+        return 1
+    }
+    if found_act == 17 {
+        return 2
+    }
+    if found_act == 40 {
+        g_show_console = 0
+        return 1
+    }
+    if found_act == 20 or found_act == 21 {
+        g_active_pane = found_arg
+        vfs.v_load_preview(g_active_pane)
+        return 1
+    }
+    if found_act == 30 {
+        tp = found_arg / 4096
+        tidx = found_arg & 4095
+        g_active_pane = tp
+        vfs.v_pset(tp, 1, tidx)
+        vfs.v_load_preview(tp)
+        is_dbl = 0
+        if tp == g_last_clk_pane and tidx == g_last_clk_idx and now_ms - g_last_clk_ms <= 450 and now_ms >= g_last_clk_ms {
+            is_dbl = 1
+        }
+        g_last_clk_ms = now_ms
+        g_last_clk_pane = tp
+        g_last_clk_idx = tidx
+        if is_dbl == 1 {
+            knd = vfs.v_eget(tp, tidx, 2)
+            if knd == 1 {
+                vfs.v_enter_cursor(tp)
+                vfs.v_load_preview(tp)
+            } else if knd == 3 or knd == 4 or knd == 6 or knd == 7 or knd == 11 {
+                if editor.ed_open_selected(tp) >= 0 { g_view_mode = 1 }
+            }
+            g_last_clk_idx = -1
+        }
+        return 1
+    }
+    return 0
+}
