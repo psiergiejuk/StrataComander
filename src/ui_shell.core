@@ -70,8 +70,10 @@ fn ui_goto_backspace() -> i64 {
 
 @no_alloc
 fn _goto_find_home(dst: i64, cap: i64) -> i64 {
-    ep = sys.slice_ptr(_goto_env[0..8192])
-    ps = sys.slice_ptr(_goto_exp[0..1024])
+    esl = _goto_env[0..8192]
+    ep = sys.slice_ptr(esl)
+    psl = _goto_exp[0..1024]
+    ps = sys.slice_ptr(psl)
     pstr = "/proc/self/environ"
     for i in 0..pstr.len { arena.wr8(ps + i, pstr[i]) }
     arena.wr8(ps + pstr.len, 0)
