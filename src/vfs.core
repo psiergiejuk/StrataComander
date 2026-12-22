@@ -37,10 +37,11 @@ buf _v_names[65536]
 buf _v_dents[16384]
 buf _v_stat[144]
 buf _v_tmp[1024]
-buf _v_prev[16384]
+buf _v_prev[131072]
 buf _v_prev_path[1024]
 
 var g_prev_len, g_prev_kind, g_prev_file_sz, g_prev_valid_json, g_prev_ring_slots, g_prev_ring_seq: i64
+var g_prev_scroll, g_prev_hscroll, g_prev_lines: i64
 
 @no_alloc
 fn _v_pptr(p: i64) -> i64 {
@@ -106,7 +107,7 @@ fn v_eget(p: i64, idx: i64, field: i64) -> i64 {
     return ents.selected[e]
 }
 
-# preview meta: 0=len, 1=kind, 2=file_sz, 3=valid_json, 4=ring_slots, 5=ring_seq
+# preview meta: 0=len, 1=kind, 2=file_sz, 3=valid_json, 4=ring_slots, 5=ring_seq, 6=lines, 7=scroll, 8=hscroll
 @no_alloc
 fn v_prev_meta(k: i64) -> i64 {
     if k == 0 { return g_prev_len }
@@ -114,7 +115,47 @@ fn v_prev_meta(k: i64) -> i64 {
     if k == 2 { return g_prev_file_sz }
     if k == 3 { return g_prev_valid_json }
     if k == 4 { return g_prev_ring_slots }
-    return g_prev_ring_seq
+    if k == 5 { return g_prev_ring_seq }
+    if k == 6 { return g_prev_lines }
+    if k == 7 { return g_prev_scroll }
+    return g_prev_hscroll
+}
+
+@no_alloc
+fn v_prev_max_scroll(vis_rows: i64) -> i64 {
+    tot = g_prev_lines
+    if g_prev_kind == 8 {
+        tot = (g_prev_len + 11) / 12
+    }
+    vr = vis_rows
+    if vr < 1 { vr = 1 }
+    mx = tot - vr
+    if mx < 0 { mx = 0 }
+    return mx
+}
+
+@no_alloc
+fn v_prev_set_scroll(val: i64, vis_rows: i64) -> i64 {
+    ns = val
+    mx = v_prev_max_scroll(vis_rows)
+    if ns > mx { ns = mx }
+    if ns < 0 { ns = 0 }
+    g_prev_scroll = ns
+    return ns
+}
+
+@no_alloc
+fn v_prev_scroll_delta(delta: i64, vis_rows: i64) -> i64 {
+    return v_prev_set_scroll(g_prev_scroll + delta, vis_rows)
+}
+
+@no_alloc
+fn v_prev_hscroll_delta(delta: i64) -> i64 {
+    nh = g_prev_hscroll + delta
+    if nh < 0 { nh = 0 }
+    if nh > 512 { nh = 512 }
+    g_prev_hscroll = nh
+    return nh
 }
 
 @no_alloc
@@ -537,6 +578,9 @@ fn v_load_preview(p: i64) -> i64 {
     g_prev_valid_json = 0
     g_prev_ring_slots = 0
     g_prev_ring_seq = 0
+    g_prev_scroll = 0
+    g_prev_hscroll = 0
+    g_prev_lines = 0
     cur = pst.cursor[p]
     if cur < 0 or cur >= pst.count[p] { return 0 }
     idx = p * 1024 + cur
@@ -554,7 +598,7 @@ fn v_load_preview(p: i64) -> i64 {
     arena.wr8(ppp + fl, 0)
     fd = sys.open(ppp, 0, 0)
     if fd < 0 { return 0 }
-    nr = sys.read(fd, v_prev_ptr(), 16384)
+    nr = sys.read(fd, v_prev_ptr(), 131072)
     sys.close(fd)
     if nr < 0 { nr = 0 }
     g_prev_len = nr
@@ -572,11 +616,19 @@ fn v_load_preview(p: i64) -> i64 {
         g_prev_ring_seq = atomic.load(v_prev_ptr() + 32)
     }
     if g_prev_kind == 4 and nr > 0 {
-        if g_prev_file_sz <= 16384 {
+        if g_prev_file_sz <= 131072 {
             g_prev_valid_json = _check_json_basic(v_prev_ptr(), nr)
         } else {
             g_prev_valid_json = 2
         }
+    }
+    if nr > 0 {
+        lcnt = 1
+        pp = v_prev_ptr()
+        for li in 0..nr {
+            if arena.rd8(pp + li) == 10 { lcnt += 1 }
+        }
+        g_prev_lines = lcnt
     }
     return nr
 }

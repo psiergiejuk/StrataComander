@@ -41,9 +41,18 @@ When `WAYLAND_DISPLAY` is not set, render headlessly to PPM or run built-in test
 
 # Built-in file-ops verification (mkdir + copy + delete)
 ./build/strata-comander --self-test-ops --left /tmp/l --right /tmp/r --select demo.txt
+
+# Built-in Round 44 verification (Quick-View scroll+auto-focus + MC cmdbar + recursive dir copy + guards)
+./build/strata-comander --self-test-r44 --left /tmp/src --right /tmp/dst --select long.txt
 ```
 
-Other flags implemented in `src/main.core`: `--scale`, `--select`, `--run-action`, `--edit`, `--tools`, `--goto`, `--self-test-proc`, `--proc-start`, `--proc-prev`, `--proc-attach`, `--proc-act`, `--proc-prod`, `--hover`, `--inspector`, `--no-inspector`.
+### Everyday Controls
+
+- **Quick-View / Preview (`F3`, `Ctrl+Q`, `Shift+Enter`, or `View`):** automatically focuses text/code/hex previews so `Up`/`Down`/`PgUp`/`PgDn`/`Home`/`End`/`Left`/`Right` and the mouse wheel scroll the file; press `Tab` to return focus to the file panel, `Esc`/`F3` to close.
+- **MC-style Command Line:** always visible directly under the panels — start typing any shell command (or `cd <path>`, `clear`, `exit`) and press `Enter` (clicking `[cd]` in a panel prefills `cd `). Output appears in the console drawer below (`Ctrl+O` toggles it).
+- **`F5 Copy`:** copies both regular files and **directories recursively** (preserves executable bits, skips symlinks safely, refuses `".."`, same-path, and copying a directory into itself).
+
+Other flags implemented in `src/main.core`: `--scale`, `--select`, `--run-action`, `--edit`, `--tools`, `--goto`, `--qv-scroll`, `--self-test-proc`, `--proc-start`, `--proc-prev`, `--proc-attach`, `--proc-act`, `--proc-prod`, `--hover`, `--inspector`, `--no-inspector`.
 
 ## Historical Notes
 

@@ -169,95 +169,193 @@ fn _run_wayland_loop(w: i64, h: i64) -> i64 {
                     dirty = 1
                 }
             } else {
+                qvf = ui_shell.ui_qv_focus()
+                cmdl = ui_shell.ui_cmd_len()
+                cmdf = ui_shell.ui_cmd_focus()
+                ctrl = wayland.ctrl_down()
                 if kc == 1 and pal == 1 {
                     ui_shell.ui_set_state(p, ins, 0)
                     dirty = 1
-                }
-                if kc == 15 {
-                    np = 1 - p
-                    ui_shell.ui_set_state(np, ins, pal)
-                    vfs.v_load_preview(np)
+                } else if ctrl == 1 and kc == 25 {
+                    ui_shell.ui_set_state(p, ins, 1 - pal)
                     dirty = 1
-                }
-                if kc == 103 and cur > 0 {
-                    vfs.v_pset(p, 1, cur - 1)
-                    vfs.v_load_preview(p)
+                } else if ctrl == 1 and kc == 16 {
+                    ui_shell.ui_toggle_inspector()
                     dirty = 1
-                }
-                if kc == 108 and cur + 1 < cnt {
-                    vfs.v_pset(p, 1, cur + 1)
-                    vfs.v_load_preview(p)
+                } else if ctrl == 1 and kc == 20 {
+                    ui_shell.ui_set_mode(2)
                     dirty = 1
-                }
-                if kc == 28 {
-                    if wayland.last_key_shift() == 1 {
-                        vfs.v_load_preview(p)
-                        ui_shell.ui_set_state(p, 1 - ins, pal)
-                    } else {
-                        vfs.v_enter_cursor(p)
-                        vfs.v_load_preview(p)
-                    }
+                } else if ctrl == 1 and kc == 24 {
+                    con_on = ui_shell.ui_get_state(4)
+                    ui_shell.ui_set_console(1 - con_on)
                     dirty = 1
-                }
-                if kc == 1 and ins == 1 and pal == 0 {
-                    ui_shell.ui_set_state(p, 0, pal)
+                } else if kc == 61 {
+                    ui_shell.ui_toggle_inspector()
                     dirty = 1
-                }
-                if kc == 14 {
-                    vfs.v_go_parent(p)
-                    vfs.v_load_preview(p)
-                    dirty = 1
-                }
-                if kc == 57 {
-                    vfs.v_toggle_select(p)
-                    vfs.v_load_preview(p)
-                    dirty = 1
-                }
-                if kc == 62 {
+                } else if kc == 62 {
                     if editor.ed_open_selected(p) >= 0 {
                         ui_shell.ui_set_mode(1)
                         dirty = 1
                     }
-                }
-                if kc == 60 or kc == 53 {
-                    ui_shell.ui_goto_open(p)
-                    dirty = 1
-                }
-                if kc == 61 {
-                    ui_shell.ui_set_state(p, 1 - ins, pal)
-                    dirty = 1
-                }
-                if kc == 63 {
+                } else if kc == 63 {
                     ops.ops_do_pane_op(5, p, 1 - p)
                     ui_shell.ui_set_console(1)
                     dirty = 1
-                }
-                if kc == 64 {
+                } else if kc == 64 {
                     ops.ops_do_pane_op(6, p, 1 - p)
                     ui_shell.ui_set_console(1)
                     dirty = 1
-                }
-                if kc == 65 {
+                } else if kc == 65 {
                     ops.ops_do_pane_op(7, p, 1 - p)
                     ui_shell.ui_set_console(1)
                     dirty = 1
-                }
-                if kc == 66 {
+                } else if kc == 66 {
                     ops.ops_do_pane_op(8, p, 1 - p)
                     ui_shell.ui_set_console(1)
                     dirty = 1
+                } else if ins == 1 and qvf == 1 and pal == 0 {
+                    # Quick-View focused: arrow/page/Home/End keys scroll inside the text/hex preview!
+                    if kc == 1 {
+                        ui_shell.ui_set_state(p, 0, pal)
+                        dirty = 1
+                    } else if kc == 15 {
+                        ui_shell.ui_qv_set_focus(0)
+                        dirty = 1
+                    } else if kc == 103 {
+                        ui_shell.ui_qv_scroll_lines(-1)
+                        dirty = 1
+                    } else if kc == 108 {
+                        ui_shell.ui_qv_scroll_lines(1)
+                        dirty = 1
+                    } else if kc == 104 {
+                        ui_shell.ui_qv_page_step(-1)
+                        dirty = 1
+                    } else if kc == 109 {
+                        ui_shell.ui_qv_page_step(1)
+                        dirty = 1
+                    } else if kc == 102 {
+                        ui_shell.ui_qv_scroll_home()
+                        dirty = 1
+                    } else if kc == 107 {
+                        ui_shell.ui_qv_scroll_end()
+                        dirty = 1
+                    } else if kc == 105 {
+                        ui_shell.ui_qv_hscroll(-8)
+                        dirty = 1
+                    } else if kc == 106 {
+                        ui_shell.ui_qv_hscroll(8)
+                        dirty = 1
+                    }
+                } else {
+                    # Dual-pane file mode + persistent MC-style single-line command bar
+                    if kc == 15 {
+                        np = 1 - p
+                        ui_shell.ui_set_state(np, ins, pal)
+                        ui_shell.ui_qv_set_focus(0)
+                        ui_shell.ui_cmd_set_focus(0)
+                        vfs.v_load_preview(np)
+                        dirty = 1
+                    } else if kc == 1 {
+                        if cmdl > 0 or cmdf == 1 {
+                            ui_shell.ui_cmd_clear()
+                            ui_shell.ui_cmd_set_focus(0)
+                            dirty = 1
+                        } else if ins == 1 and pal == 0 {
+                            ui_shell.ui_set_state(p, 0, pal)
+                            dirty = 1
+                        }
+                    } else if kc == 103 {
+                        if cmdf == 1 and cmdl > 0 {
+                            ui_shell.ui_cmd_hist_step(-1)
+                            dirty = 1
+                        } else if cur > 0 {
+                            ui_shell.ui_cmd_set_focus(0)
+                            vfs.v_pset(p, 1, cur - 1)
+                            vfs.v_load_preview(p)
+                            dirty = 1
+                        }
+                    } else if kc == 108 {
+                        if cmdf == 1 and cmdl > 0 {
+                            ui_shell.ui_cmd_hist_step(1)
+                            dirty = 1
+                        } else if cur + 1 < cnt {
+                            ui_shell.ui_cmd_set_focus(0)
+                            vfs.v_pset(p, 1, cur + 1)
+                            vfs.v_load_preview(p)
+                            dirty = 1
+                        }
+                    } else if kc == 104 {
+                        # PgUp in file panel
+                        nidx = cur - 18
+                        if nidx < 0 { nidx = 0 }
+                        vfs.v_pset(p, 1, nidx)
+                        vfs.v_load_preview(p)
+                        dirty = 1
+                    } else if kc == 109 {
+                        # PgDn in file panel
+                        nidx = cur + 18
+                        if nidx >= cnt { nidx = cnt - 1 }
+                        if nidx < 0 { nidx = 0 }
+                        vfs.v_pset(p, 1, nidx)
+                        vfs.v_load_preview(p)
+                        dirty = 1
+                    } else if kc == 28 {
+                        if cmdl > 0 {
+                            sr = ui_shell.ui_cmd_submit()
+                            if sr == 2 { wayland.request_close() }
+                            dirty = 1
+                        } else if wayland.last_key_shift() == 1 {
+                            ui_shell.ui_toggle_inspector()
+                            dirty = 1
+                        } else {
+                            vfs.v_enter_cursor(p)
+                            vfs.v_load_preview(p)
+                            dirty = 1
+                        }
+                    } else if kc == 14 {
+                        if cmdl > 0 {
+                            ui_shell.ui_cmd_backspace()
+                            dirty = 1
+                        } else {
+                            vfs.v_go_parent(p)
+                            vfs.v_load_preview(p)
+                            dirty = 1
+                        }
+                    } else if kc == 57 and cmdl == 0 and cmdf == 0 {
+                        vfs.v_toggle_select(p)
+                        vfs.v_load_preview(p)
+                        dirty = 1
+                    } else if ctrl == 0 and wayland.alt_down() == 0 and wayland.super_down() == 0 {
+                        ch = wayland.evdev_to_ascii_shifted(kc, wayland.last_key_shift())
+                        if ch >= 32 and ch <= 126 {
+                            ui_shell.ui_cmd_ch(ch)
+                            dirty = 1
+                        }
+                    }
                 }
-                if kc == 20 {
-                    ui_shell.ui_set_mode(2)
+            }
+        }
+        if wayland.take_axis() == 1 {
+            av = wayland.axis_val()
+            step_d = 3
+            if av < 0 { step_d = -3 }
+            if av != 0 {
+                ins_w = ui_shell.ui_get_state(1)
+                p_w = ui_shell.ui_get_state(0)
+                if ins_w == 1 and (ui_shell.ui_point_in_qv(wayland.mouse_x(), wayland.mouse_y()) == 1 or ui_shell.ui_qv_focus() == 1) {
+                    ui_shell.ui_qv_scroll_lines(step_d)
                     dirty = 1
-                }
-                if kc == 25 {
-                    ui_shell.ui_set_state(p, ins, 1 - pal)
-                    dirty = 1
-                }
-                if kc == 16 {
-                    ui_shell.ui_set_state(p, 1 - ins, pal)
-                    dirty = 1
+                } else {
+                    cur_w = vfs.v_pget(p_w, 1)
+                    cnt_w = vfs.v_pget(p_w, 0)
+                    ncur = cur_w + step_d
+                    if ncur < 0 { ncur = 0 }
+                    if ncur >= cnt_w { ncur = cnt_w - 1 }
+                    if ncur >= 0 and ncur != cur_w {
+                        vfs.v_pset(p_w, 1, ncur)
+                        vfs.v_load_preview(p_w)
+                        dirty = 1
+                    }
                 }
             }
         }
@@ -294,6 +392,8 @@ run_act_idx = -1
 self_test_ops = 0
 self_test_mouse = 0
 self_test_proc = 0
+self_test_r44 = 0
+qv_scroll_arg = -1
 proc_start_idx = -1
 proc_prev_idx = -1
 proc_attach_idx = -1
@@ -348,6 +448,12 @@ loop ai < ac {
         self_test_mouse = 1
     } else if _eq_arg(a, "--self-test-proc") == 1 {
         self_test_proc = 1
+    } else if _eq_arg(a, "--self-test-r44") == 1 {
+        self_test_r44 = 1
+    } else if _eq_arg(a, "--qv-scroll") == 1 and ai + 1 < ac {
+        ai += 1
+        qs = os.argv(ai)
+        qv_scroll_arg = _parse_int_arg(qs)
     } else if _eq_arg(a, "--proc-start") == 1 and ai + 1 < ac {
         ai += 1
         proc_start_idx = ai
@@ -611,7 +717,85 @@ if self_test_mouse == 1 {
     exit(1)
 }
 
+if self_test_r44 == 1 {
+    if left_idx < 0 or right_idx < 0 {
+        print("self-test-r44 requires --left SRC_DIR --right DST_DIR [--select FILE]")
+        exit(2)
+    }
+    # 1. Text preview scroll + auto-focus via Quick-View toggle
+    ok_qv_focus = 0
+    ok_qv_lines = 0
+    ok_qv_scroll = 0
+    ok_qv_end = 0
+    ok_qv_home = 0
+    ui_shell.render_frame()
+    ui_shell.ui_toggle_inspector()
+    if ui_shell.ui_get_state(1) == 1 and ui_shell.ui_qv_focus() == 1 { ok_qv_focus = 1 }
+    if vfs.v_prev_meta(6) >= 100 { ok_qv_lines = 1 }
+    ui_shell.ui_qv_page_step(1)
+    if vfs.v_prev_meta(7) > 0 { ok_qv_scroll = 1 }
+    ui_shell.ui_qv_scroll_end()
+    if vfs.v_prev_meta(7) > 30 { ok_qv_end = 1 }
+    ui_shell.ui_qv_scroll_home()
+    if vfs.v_prev_meta(7) == 0 { ok_qv_home = 1 }
+    # 2. MC-style command line bar: run shell command, verify output captured, clear
+    ok_cmd_run = 0
+    ok_cmd_out = 0
+    ok_cmd_clr = 0
+    ui_shell.ui_cmd_set_str("echo hi_mc_44")
+    r_sub = ui_shell.ui_cmd_submit()
+    if r_sub == 1 and ops.ops_rc() == 0 and ops.ops_out_len() >= 8 { ok_cmd_run = 1 }
+    op = ops.ops_out_ptr()
+    if ops.ops_out_len() >= 8 and arena.rd8(op) == 104 and arena.rd8(op + 1) == 105 and arena.rd8(op + 3) == 109 and arena.rd8(op + 4) == 99 { ok_cmd_out = 1 }
+    ui_shell.ui_cmd_set_str("clear")
+    ui_shell.ui_cmd_submit()
+    if ui_shell.ui_get_state(4) == 0 { ok_cmd_clr = 1 }
+    # 3. Recursive directory copy (select subdir 'copy_src' in left panel -> copy to right panel)
+    ok_dir_cp = 0
+    ok_dir_self = 0
+    ok_dir_dot = 0
+    if vfs.v_select_by_name(0, "copy_src") >= 0 {
+        r_dcp = ops.ops_do_pane_op(5, 0, 1)
+        if r_dcp == 0 { ok_dir_cp = 1 }
+    }
+    # Refuse copying '..'
+    vfs.v_pset(0, 1, 0)
+    r_dot = ops.ops_do_pane_op(5, 0, 1)
+    if r_dot == -8 { ok_dir_dot = 1 }
+    # Refuse copying directory into itself (both panes pointing inside copy_src)
+    vfs.v_select_by_name(0, "copy_src")
+    vfs.v_set_path_str(1, os.argv(left_idx))
+    vfs.v_refresh(1)
+    vfs.v_select_by_name(1, "copy_src")
+    vfs.v_enter_cursor(1)
+    r_self = ops.ops_do_pane_op(5, 0, 1)
+    if r_self == -7 { ok_dir_self = 1 }
+    if ok_qv_focus == 1 and ok_qv_lines == 1 and ok_qv_scroll == 1 and ok_qv_end == 1 and ok_qv_home == 1 and ok_cmd_run == 1 and ok_cmd_out == 1 and ok_cmd_clr == 1 and ok_dir_cp == 1 and ok_dir_dot == 1 and ok_dir_self == 1 {
+        print("self-test-r44: PASS (qv-scroll+autofocus + mc-cmdbar + recursive-dir-copy+guards)")
+        exit(0)
+    }
+    print("self-test-r44: FAIL")
+    print(ok_qv_focus)
+    print(ok_qv_lines)
+    print(ok_qv_scroll)
+    print(ok_qv_end)
+    print(ok_qv_home)
+    print(ok_cmd_run)
+    print(ok_cmd_out)
+    print(ok_cmd_clr)
+    print(ok_dir_cp)
+    print(ok_dir_dot)
+    print(ok_dir_self)
+    exit(1)
+}
+
 if dump_ppm == 1 {
+    if qv_scroll_arg >= 0 {
+        ui_shell.ui_set_state(0, 1, 0)
+        ui_shell.ui_qv_set_focus(1)
+        ui_shell.render_frame()
+        vfs.v_prev_set_scroll(qv_scroll_arg, ui_shell.ui_qv_vis_rows())
+    }
     ui_shell.render_frame()
     dp = os.argv(dump_idx)
     rc = fb.fb_save_ppm_str(dp)
