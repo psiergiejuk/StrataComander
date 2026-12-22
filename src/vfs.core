@@ -181,6 +181,18 @@ fn v_set_path(p: i64, ptr: i64, n: i64) -> i64 {
 }
 
 @no_alloc
+fn v_set_path_ptr(p: i64, ptr: i64, len: i64) -> i64 {
+    m = len
+    if m > 500 { m = 500 }
+    dst = _v_pptr(p)
+    for i in 0..m { arena.wr8(dst + i, arena.rd8(ptr + i)) }
+    loop m > 1 and arena.rd8(dst + m - 1) == 47 { m -= 1 }
+    arena.wr8(dst + m, 0)
+    pst.plen[p] = m
+    return m
+}
+
+@no_alloc
 fn v_set_path_str(p: i64, s: []u8) -> i64 {
     dst = _v_pptr(p)
     if s.len == 0 or s[0] != 47 {
