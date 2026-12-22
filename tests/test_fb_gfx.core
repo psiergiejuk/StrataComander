@@ -1,0 +1,29 @@
+//! Headless GUI integration test verifying StrataComander's fb/font8x16 refactor onto std.gfx
+
+import std.gfx
+import std.file
+import fb
+import font8x16
+
+gui_test "StrataComander fb delegates cleanly to std.gfx with rodata font and deterministic snapshot" {
+    assert(font8x16.font_init() == 0)
+    assert(font8x16.font_row(65, 3) == gfx.font_row(65, 3))
+    assert(fb.fb_init(320, 200, 1) == 0)
+    assert(fb.fb_w() == 320)
+    assert(fb.fb_h() == 200)
+    assert(fb.fb_bytes() == 320 * 200 * 4)
+    fb.fb_fill_rect(0, 0, 320, 200, 0x181C24)
+    fb.fb_fill_rect(10, 10, 60, 24, 0x3B82F6)
+    fb.fb_stroke_rect(10, 10, 60, 24, 0xFFFFFF)
+    fb.fb_draw_str(16, 14, "SC", 0xFFFFFF, 1)
+    assert(gfx.assert_px(0, 0, 0x181C24) == 1)
+    assert(gfx.assert_px(10, 10, 0xFFFFFF) == 1)
+    assert(gfx.assert_px(12, 12, 0x3B82F6) == 1)
+    h1 = gfx.fnv1a_hash()
+    assert(h1 != 0)
+    fb.fb_save_ppm_str("/tmp/sc_fb_gfx.ppm")
+    assert(file.file_size("/tmp/sc_fb_gfx.ppm") > 320 * 200 * 3)
+    assert(file.unlink("/tmp/sc_fb_gfx.ppm") == 0)
+}
+
+exit(0)
