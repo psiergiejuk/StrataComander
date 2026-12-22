@@ -3,6 +3,7 @@
 //! and live JSON validity checking.
 
 import std.arena
+import std.file
 import std.sys
 import vfs
 
@@ -103,12 +104,9 @@ fn ed_open_selected(pane: i64) -> i64 {
     pp = ed_path_ptr()
     pl = vfs.v_copy_child_path(pane, cur, pp, 1024)
     if pl <= 0 { return -1 }
-    fd = sys.open(pp, 0, 0)
-    if fd < 0 { return -1 }
     bp = ed_ptr()
-    nr = sys.read(fd, bp, 65535)
-    sys.close(fd)
-    if nr < 0 { nr = 0 }
+    nr = file.read_cstr(pp, bp, 65535)
+    if nr < 0 { return -1 }
     arena.wr8(bp + nr, 0)
     g_ed_len = nr
     g_ed_path_len = pl

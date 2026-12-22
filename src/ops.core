@@ -4,6 +4,7 @@
 
 import std.arena
 import std.atomic
+import std.file
 import std.sys
 import vfs
 
@@ -472,14 +473,8 @@ fn ops_load_config() -> i64 {
     if g_ops_cfg_loaded == 1 { return g_ops_tool_cnt }
     g_ops_cfg_loaded = 1
     _load_default_cfg()
-    tsl = _ops_tmp[0..512]
-    tp = sys.slice_ptr(tsl)
-    _copy_str_c(tp, "strcomander.toml", 512)
-    fd = sys.open(tp, 0, 0)
-    if fd < 0 { return g_ops_tool_cnt }
     cp = _ops_ptr_cfg()
-    nr = sys.read(fd, cp, 8191)
-    sys.close(fd)
+    nr = file.read_all("strcomander.toml", cp, 8191)
     if nr <= 0 { return g_ops_tool_cnt }
     arena.wr8(cp + nr, 0)
     sec = 0
