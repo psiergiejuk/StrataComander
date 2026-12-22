@@ -1,2 +1,3 @@
 build/
-shots/*.ppm
+shots/
+!shots/m7_*.png

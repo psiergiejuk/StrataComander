@@ -568,9 +568,11 @@ if self_test_mouse == 1 {
     ui_shell.ui_handle_click(fb.fb_w() - 60, fb.fb_h() - 54, 2500)
     ok_ed_close = 0
     if ui_shell.ui_get_state(3) == 0 { ok_ed_close = 1 }
-    # 4. Click Ctrl+Q View top pill (shifted left by window controls [_][+][X] = 100px) -> opens Quick-View in opposite panel
+    # 4. Click View / Ctrl+Q View top pill -> opens Quick-View in opposite panel
     ui_shell.render_frame()
-    ui_shell.ui_handle_click(fb.fb_w() - 250, 22, 3000)
+    qx = fb.fb_w() - 140
+    if fb.fb_w() >= 1450 { qx = fb.fb_w() - 250 }
+    ui_shell.ui_handle_click(qx, 22, 3000)
     ok_insp = 0
     if ui_shell.ui_get_state(1) == 1 { ok_insp = 1 }
     # 4b. Click Quick-View [X] button (active pane is RIGHT=1, so Quick-View is LEFT panel!) -> closes Quick-View
@@ -578,9 +580,11 @@ if self_test_mouse == 1 {
     ui_shell.ui_handle_click((fb.fb_w() - 24) / 2 - 14, 62, 3200)
     ok_insp_close = 0
     if ui_shell.ui_get_state(1) == 0 { ok_insp_close = 1 }
-    # 5. Click Ctrl+P Palette pill -> opens, then click outside -> closes
+    # 5. Click Palette / Ctrl+P Palette pill -> opens, then click outside -> closes
     ui_shell.render_frame()
-    ui_shell.ui_handle_click(fb.fb_w() - 380, 22, 3500)
+    px = fb.fb_w() - 210
+    if fb.fb_w() >= 1450 { px = fb.fb_w() - 380 }
+    ui_shell.ui_handle_click(px, 22, 3500)
     ok_pal_open = 0
     if ui_shell.ui_get_state(2) == 1 { ok_pal_open = 1 }
     ui_shell.render_frame()
