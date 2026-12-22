@@ -22,10 +22,7 @@ buf _goto_env[8192]
 var g_goto_len, g_goto_pane: i64
 
 @no_alloc
-fn _goto_ptr() -> i64 {
-    s = _goto_buf[0..512]
-    return sys.slice_ptr(s)
-}
+fn _goto_ptr() -> i64 = _goto_buf.ptr
 
 @no_alloc
 fn ui_goto_open(pane: i64) -> i64 {
@@ -176,10 +173,7 @@ fn ui_goto_submit() -> i64 {
 var g_hit_cnt, g_hover_x, g_hover_y, g_last_clk_ms, g_last_clk_pane, g_last_clk_idx: i64
 
 @no_alloc
-fn _hits_ptr() -> i64 {
-    s = _ui_hits[0..12288]
-    return sys.slice_ptr(s)
-}
+fn _hits_ptr() -> i64 = _ui_hits.ptr
 
 @no_alloc
 fn _hit_clear() {
@@ -319,8 +313,7 @@ fn _draw_pill_hit(x: i64, y: i64, h: i64, label: []u8, bg: i64, fg: i64, border:
         eff_bg = theme.c_cursor()
         eff_bdr = theme.c_border_active()
     }
-    fb.fb_fill_rect(x, y, w, h, eff_bg)
-    fb.fb_stroke_rect(x, y, w, h, eff_bdr)
+    fb.fb_box(x, y, w, h, eff_bg, eff_bdr)
     ty = y + (h - 16 * sc) / 2
     fb.fb_draw_str(x + pad, ty, label, fg, sc)
     if act > 0 { _hit_add(x, y, w, h, act, arg) }
@@ -450,8 +443,7 @@ fn _draw_panel(p: i64, x: i64, y: i64, w: i64, h: i64, sc: i64) {
         bg = theme.c_panel_active()
         bcol = theme.c_border_active()
     }
-    fb.fb_fill_rect(x, y, w, h, bg)
-    fb.fb_stroke_rect(x, y, w, h, bcol)
+    fb.fb_box(x, y, w, h, bg, bcol)
     _hit_add(x, y, w, h, 20 + p, p)
     fb.fb_clip_set(x + 1, y + 1, w - 2, h - 2)
 
@@ -471,8 +463,7 @@ fn _draw_panel(p: i64, x: i64, y: i64, w: i64, h: i64, sc: i64) {
     fb.fb_draw_str(x + 144 * sc, y + (tab_h - 16 * sc) / 2, "+ Tab", theme.c_text_muted(), sc)
     if vfs.v_pget(p, 6) == 1 {
         px_s = x + w - 92 * sc
-        fb.fb_fill_rect(px_s, y + 4 * sc, 82 * sc, tab_h - 8 * sc, theme.c_accent_bg())
-        fb.fb_stroke_rect(px_s, y + 4 * sc, 82 * sc, tab_h - 8 * sc, theme.c_border_active())
+        fb.fb_box(px_s, y + 4 * sc, 82 * sc, tab_h - 8 * sc, theme.c_accent_bg(), theme.c_border_active())
         icons.ic_draw_strata_16(px_s + 5 * sc, y + 6 * sc, sc)
         fb.fb_draw_str(px_s + 26 * sc, y + (tab_h - 16 * sc) / 2, "STRATA", theme.c_text(), sc)
     }
@@ -580,8 +571,7 @@ fn _draw_panel(p: i64, x: i64, y: i64, w: i64, h: i64, sc: i64) {
 
 @no_alloc
 fn _draw_inspector(x: i64, y: i64, w: i64, h: i64, sc: i64) {
-    fb.fb_fill_rect(x, y, w, h, theme.c_panel())
-    fb.fb_stroke_rect(x, y, w, h, theme.c_border())
+    fb.fb_box(x, y, w, h, theme.c_panel(), theme.c_border())
     fb.fb_clip_set(x + 1, y + 1, w - 2, h - 2)
     pad = 12 * sc
     hdr_h = 28 * sc
@@ -784,8 +774,7 @@ fn _draw_palette_overlay(fw: i64, fh: i64, sc: i64) {
     px = (fw - pw) / 2
     py = fh / 6
     fb.fb_fill_rect(px - 6 * sc, py - 6 * sc, pw + 12 * sc, ph + 12 * sc, theme.c_overlay())
-    fb.fb_fill_rect(px, py, pw, ph, theme.c_palette())
-    fb.fb_stroke_rect(px, py, pw, ph, theme.c_border_active())
+    fb.fb_box(px, py, pw, ph, theme.c_palette(), theme.c_border_active())
     _hit_add(px, py, pw, ph, 50, 0)
     pad = 16 * sc
     fb.fb_fill_rect(px + 1, py + 1, pw - 2, 42 * sc, theme.c_panel_active())
@@ -842,8 +831,7 @@ fn _draw_proc_bar(x: i64, y: i64, w: i64, h: i64, sc: i64) {
         st_lbl = "DENIED"
         bd = theme.c_err()
     }
-    fb.fb_fill_rect(x, y, w, h, theme.c_panel_active())
-    fb.fb_stroke_rect(x, y, w, h, bd)
+    fb.fb_box(x, y, w, h, theme.c_panel_active(), bd)
     pad = 12 * sc
     r1_h = 30 * sc
     fb.fb_fill_rect(x + 1, y + 1, w - 2, r1_h, theme.c_tab_active())
@@ -934,8 +922,7 @@ fn _draw_proc_bar(x: i64, y: i64, w: i64, h: i64, sc: i64) {
 
 @no_alloc
 fn _draw_console_panel(x: i64, y: i64, w: i64, h: i64, sc: i64) {
-    fb.fb_fill_rect(x, y, w, h, theme.c_panel())
-    fb.fb_stroke_rect(x, y, w, h, theme.c_border_active())
+    fb.fb_box(x, y, w, h, theme.c_panel(), theme.c_border_active())
     fb.fb_clip_set(x + 1, y + 1, w - 2, h - 2)
     pad = 12 * sc
     hdr_h = 26 * sc
@@ -971,8 +958,7 @@ fn _draw_console_panel(x: i64, y: i64, w: i64, h: i64, sc: i64) {
 
 @no_alloc
 fn _draw_editor_view(x: i64, y: i64, w: i64, h: i64, sc: i64) {
-    fb.fb_fill_rect(x, y, w, h, theme.c_panel())
-    fb.fb_stroke_rect(x, y, w, h, theme.c_border_active())
+    fb.fb_box(x, y, w, h, theme.c_panel(), theme.c_border_active())
     fb.fb_clip_set(x + 1, y + 1, w - 2, h - 2)
     pad = 14 * sc
     hdr_h = 30 * sc
@@ -1060,8 +1046,7 @@ fn _draw_tools_overlay(fw: i64, fh: i64, sc: i64) {
     px = (fw - pw) / 2
     py = fh / 6
     fb.fb_fill_rect(px - 6 * sc, py - 6 * sc, pw + 12 * sc, ph + 12 * sc, theme.c_overlay())
-    fb.fb_fill_rect(px, py, pw, ph, theme.c_palette())
-    fb.fb_stroke_rect(px, py, pw, ph, theme.c_border_active())
+    fb.fb_box(px, py, pw, ph, theme.c_palette(), theme.c_border_active())
     _hit_add(px, py, pw, ph, 60, 0)
     pad = 16 * sc
     fb.fb_fill_rect(px + 1, py + 1, pw - 2, 42 * sc, theme.c_panel_active())
@@ -1096,8 +1081,7 @@ fn _draw_goto_overlay(fw: i64, fh: i64, sc: i64) {
     px = (fw - pw) / 2
     py = fh / 3
     fb.fb_fill_rect(px - 6 * sc, py - 6 * sc, pw + 12 * sc, ph + 12 * sc, theme.c_overlay())
-    fb.fb_fill_rect(px, py, pw, ph, theme.c_palette())
-    fb.fb_stroke_rect(px, py, pw, ph, theme.c_border_active())
+    fb.fb_box(px, py, pw, ph, theme.c_palette(), theme.c_border_active())
     _hit_add(px, py, pw, ph, 75, 0)
     pad = 16 * sc
     fb.fb_fill_rect(px + 1, py + 1, pw - 2, 34 * sc, theme.c_tab_active())
@@ -1111,8 +1095,7 @@ fn _draw_goto_overlay(fw: i64, fh: i64, sc: i64) {
     iby = py + 50 * sc
     ibw = pw - pad * 2
     ibh = 34 * sc
-    fb.fb_fill_rect(ibx, iby, ibw, ibh, theme.c_bg())
-    fb.fb_stroke_rect(ibx, iby, ibw, ibh, theme.c_border_active())
+    fb.fb_box(ibx, iby, ibw, ibh, theme.c_bg(), theme.c_border_active())
     # Show tail of path if longer than input box
     max_ch = (ibw - 24 * sc) / (8 * sc)
     start = 0

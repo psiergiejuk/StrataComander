@@ -57,15 +57,9 @@ fn _v_nbase(p: i64) -> i64 {
 @no_alloc fn v_path_ptr(p: i64) -> i64 = _v_pptr(p)
 @no_alloc fn v_path_len(p: i64) -> i64 = pst.plen[p]
 @no_alloc fn v_name_ptr(p: i64, idx: i64) -> i64 = _v_nbase(p) + ents.name_off[p * 1024 + idx]
-@no_alloc fn v_prev_ptr() -> i64 {
-    sl = _v_prev[0..16384]
-    return sys.slice_ptr(sl)
-}
+@no_alloc fn v_prev_ptr() -> i64 = _v_prev.ptr
 
-@no_alloc fn v_prev_path_ptr() -> i64 {
-    sl = _v_prev_path[0..1024]
-    return sys.slice_ptr(sl)
-}
+@no_alloc fn v_prev_path_ptr() -> i64 = _v_prev_path.ptr
 
 @no_alloc fn v_copy_child_path(p: i64, cur: i64, dst_ptr: i64, max_n: i64) -> i64 {
     if cur < 0 or cur >= pst.count[p] { return 0 }

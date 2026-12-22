@@ -54,40 +54,19 @@ var _ops_tc_len0, _ops_tc_len1, _ops_tc_len2, _ops_tc_len3, _ops_tc_len4, _ops_t
     atomic.store(addr, v)
 }
 
-@no_alloc fn _ops_ptr_out() -> i64 {
-    s = _ops_out[0..16384]
-    return sys.slice_ptr(s)
-}
+@no_alloc fn _ops_ptr_out() -> i64 = _ops_out.ptr
 
-@no_alloc fn _ops_ptr_title() -> i64 {
-    s = _ops_title[0..128]
-    return sys.slice_ptr(s)
-}
+@no_alloc fn _ops_ptr_title() -> i64 = _ops_title.ptr
 
-@no_alloc fn _ops_ptr_bin() -> i64 {
-    s = _ops_strata_bin[0..512]
-    return sys.slice_ptr(s)
-}
+@no_alloc fn _ops_ptr_bin() -> i64 = _ops_strata_bin.ptr
 
-@no_alloc fn _ops_ptr_src() -> i64 {
-    s = _ops_src[0..1024]
-    return sys.slice_ptr(s)
-}
+@no_alloc fn _ops_ptr_src() -> i64 = _ops_src.ptr
 
-@no_alloc fn _ops_ptr_dst() -> i64 {
-    s = _ops_dst[0..1024]
-    return sys.slice_ptr(s)
-}
+@no_alloc fn _ops_ptr_dst() -> i64 = _ops_dst.ptr
 
-@no_alloc fn _ops_ptr_io() -> i64 {
-    s = _ops_io[0..262144]
-    return sys.slice_ptr(s)
-}
+@no_alloc fn _ops_ptr_io() -> i64 = _ops_io.ptr
 
-@no_alloc fn _ops_ptr_cfg() -> i64 {
-    s = _ops_cfg[0..8192]
-    return sys.slice_ptr(s)
-}
+@no_alloc fn _ops_ptr_cfg() -> i64 = _ops_cfg.ptr
 
 @no_alloc fn _ops_ptr_tn(i: i64) -> i64 {
     s = _ops_tool_names[0..512]
@@ -684,34 +663,13 @@ buf _pc_av[96]
 var g_pc_active, g_pc_state, g_pc_pid, g_pc_pgid, g_pc_uptime, g_pc_rss_kb, g_pc_threads: i64
 var g_pc_sid_len, g_pc_name_len, g_pc_prof_len, g_pc_err_len, g_pc_bin_len, g_pc_prev_len, g_pc_out_len, g_pc_has_prev: i64
 
-@no_alloc fn _pc_ptr_out() -> i64 {
-    s = _pc_out[0..4096]
-    return sys.slice_ptr(s)
-}
-@no_alloc fn _pc_ptr_sid() -> i64 {
-    s = _pc_sid[0..64]
-    return sys.slice_ptr(s)
-}
-@no_alloc fn _pc_ptr_name() -> i64 {
-    s = _pc_name[0..128]
-    return sys.slice_ptr(s)
-}
-@no_alloc fn _pc_ptr_prof() -> i64 {
-    s = _pc_prof[0..32]
-    return sys.slice_ptr(s)
-}
-@no_alloc fn _pc_ptr_err() -> i64 {
-    s = _pc_err[0..192]
-    return sys.slice_ptr(s)
-}
-@no_alloc fn _pc_ptr_bin() -> i64 {
-    s = _pc_bin[0..512]
-    return sys.slice_ptr(s)
-}
-@no_alloc fn _pc_ptr_prev() -> i64 {
-    s = _pc_prev[0..512]
-    return sys.slice_ptr(s)
-}
+@no_alloc fn _pc_ptr_out() -> i64 = _pc_out.ptr
+@no_alloc fn _pc_ptr_sid() -> i64 = _pc_sid.ptr
+@no_alloc fn _pc_ptr_name() -> i64 = _pc_name.ptr
+@no_alloc fn _pc_ptr_prof() -> i64 = _pc_prof.ptr
+@no_alloc fn _pc_ptr_err() -> i64 = _pc_err.ptr
+@no_alloc fn _pc_ptr_bin() -> i64 = _pc_bin.ptr
+@no_alloc fn _pc_ptr_prev() -> i64 = _pc_prev.ptr
 
 @no_alloc fn ops_proc_meta(k: i64) -> i64 {
     if k == 0 { return g_pc_active }

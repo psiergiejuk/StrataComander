@@ -57,6 +57,10 @@ fn fb_clip_reset() -> i64 {
 @no_alloc fn fb_hline(x: i64, y: i64, w: i64, col: i64) -> i64 = gfx.fill_rect(x, y, w, 1, col)
 @no_alloc fn fb_vline(x: i64, y: i64, h: i64, col: i64) -> i64 = gfx.fill_rect(x, y, 1, h, col)
 @no_alloc fn fb_stroke_rect(x: i64, y: i64, w: i64, h: i64, col: i64) -> i64 = gfx.stroke_rect(x, y, w, h, col)
+@no_alloc fn fb_box(x: i64, y: i64, w: i64, h: i64, bg: i64, border: i64) {
+    gfx.fill_rect(x, y, w, h, bg)
+    gfx.stroke_rect(x, y, w, h, border)
+}
 @no_alloc fn fb_draw_char(x: i64, y: i64, ch: i64, col: i64, sc: i64) -> i64 = gfx.draw_char(x, y, ch, col, sc)
 @no_alloc fn fb_draw_str(x: i64, y: i64, s: []u8, col: i64, sc: i64) -> i64 = gfx.draw_str(x, y, s, col, sc)
 
