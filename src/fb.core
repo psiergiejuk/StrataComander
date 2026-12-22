@@ -1,33 +1,23 @@
 //! Dynamic mmap-backed XRGB8888 framebuffer (up to 4K 3840x2160, HiDPI 1x/2x).
-//! Zero libc, zero heap; pages are demand-allocated by the kernel only for active pixels.
+//! Delegates rendering, clipping, `.rodata` 8x16 font, and P6 PPM export to `std.gfx`.
 
 import std.arena
-import std.atomic
-import std.sys
-import font8x16
+import std.gfx
 
-# Max 4K: 3840 * 2160 * 4 = 33,177,600 bytes
-buf _fb_ppm_row[16384]
-buf _fb_ppm_hdr[64]
 buf _fb_num[24]
 buf _fb_path[512]
 
-var g_fb_ptr, g_fb_max_bytes, g_fb_w, g_fb_h, g_fb_scale: i64
-var g_clip_x0, g_clip_y0, g_clip_x1, g_clip_y1: i64
+var g_clip_x1: i64
 
 @no_alloc
 fn fb_init(w: i64, h: i64, scale: i64) -> i64 {
-    if g_fb_ptr == 0 {
-        maxb = 3840 * 2160 * 4
-        # PROT_READ|PROT_WRITE=3, MAP_PRIVATE|MAP_ANONYMOUS=0x22
-        p = sys.mmap(0, maxb, 3, 34, -1, 0)
-        if p < 0 and p > -4096 { return -1 }
-        g_fb_ptr = p
-        g_fb_max_bytes = maxb
-        font8x16.font_init()
-    }
-    fb_resize(w, h, scale)
-    return 0
+    cw = w
+    ch = h
+    if cw < 320 { cw = 320 }
+    if ch < 200 { ch = 200 }
+    rc = gfx.init(cw, ch, scale)
+    g_clip_x1 = gfx.width()
+    return rc
 }
 
 @no_alloc
@@ -35,155 +25,44 @@ fn fb_resize(w: i64, h: i64, scale: i64) -> i64 {
     cw = w
     ch = h
     if cw < 320 { cw = 320 }
-    if cw > 3840 { cw = 3840 }
     if ch < 200 { ch = 200 }
-    if ch > 2160 { ch = 2160 }
-    sc = scale
-    if sc < 1 { sc = 1 }
-    if sc > 2 { sc = 2 }
-    g_fb_w = cw
-    g_fb_h = ch
-    g_fb_scale = sc
-    fb_clip_reset()
-    return 0
+    rc = gfx.resize(cw, ch, scale)
+    g_clip_x1 = gfx.width()
+    return rc
 }
 
-@no_alloc fn fb_ptr() -> i64 = g_fb_ptr
-@no_alloc fn fb_w() -> i64 = g_fb_w
-@no_alloc fn fb_h() -> i64 = g_fb_h
-@no_alloc fn fb_scale() -> i64 = g_fb_scale
-@no_alloc fn fb_bytes() -> i64 = g_fb_w * g_fb_h * 4
+@no_alloc fn fb_ptr() -> i64 = gfx.ptr()
+@no_alloc fn fb_w() -> i64 = gfx.width()
+@no_alloc fn fb_h() -> i64 = gfx.height()
+@no_alloc fn fb_scale() -> i64 = gfx.scale()
+@no_alloc fn fb_bytes() -> i64 = gfx.bytes()
 
 @no_alloc
 fn fb_clip_set(x: i64, y: i64, w: i64, h: i64) -> i64 {
-    x0 = x
-    y0 = y
+    rc = gfx.clip_set(x, y, w, h)
     x1 = x + w
-    y1 = y + h
-    if x0 < 0 { x0 = 0 }
-    if y0 < 0 { y0 = 0 }
-    if x1 > g_fb_w { x1 = g_fb_w }
-    if y1 > g_fb_h { y1 = g_fb_h }
-    g_clip_x0 = x0
-    g_clip_y0 = y0
+    if x1 > gfx.width() { x1 = gfx.width() }
+    if x1 < 0 { x1 = 0 }
     g_clip_x1 = x1
-    g_clip_y1 = y1
-    return 0
+    return rc
 }
 
 @no_alloc
 fn fb_clip_reset() -> i64 {
-    g_clip_x0 = 0
-    g_clip_y0 = 0
-    g_clip_x1 = g_fb_w
-    g_clip_y1 = g_fb_h
-    return 0
+    g_clip_x1 = gfx.width()
+    return gfx.clip_reset()
 }
 
-@no_alloc
-fn _wr32_px(addr: i64, col: i64) {
-    aligned = addr & -8
-    cur = atomic.load(aligned)
-    if (addr & 4) == 0 {
-        nxt = (cur & -4294967296) | (col & 4294967295)
-        atomic.store(aligned, nxt)
-    } else {
-        nxt = (cur & 4294967295) | ((col & 4294967295) << 32)
-        atomic.store(aligned, nxt)
-    }
+@no_alloc fn fb_fill_rect(x: i64, y: i64, w: i64, h: i64, col: i64) -> i64 = gfx.fill_rect(x, y, w, h, col)
+@no_alloc fn fb_hline(x: i64, y: i64, w: i64, col: i64) -> i64 = gfx.fill_rect(x, y, w, 1, col)
+@no_alloc fn fb_vline(x: i64, y: i64, h: i64, col: i64) -> i64 = gfx.fill_rect(x, y, 1, h, col)
+@no_alloc fn fb_stroke_rect(x: i64, y: i64, w: i64, h: i64, col: i64) -> i64 = gfx.stroke_rect(x, y, w, h, col)
+@no_alloc fn fb_box(x: i64, y: i64, w: i64, h: i64, bg: i64, border: i64) {
+    gfx.fill_rect(x, y, w, h, bg)
+    gfx.stroke_rect(x, y, w, h, border)
 }
-
-@no_alloc
-fn fb_fill_rect(x: i64, y: i64, w: i64, h: i64, col: i64) -> i64 {
-    x0 = x
-    y0 = y
-    x1 = x + w
-    y1 = y + h
-    if x0 < g_clip_x0 { x0 = g_clip_x0 }
-    if y0 < g_clip_y0 { y0 = g_clip_y0 }
-    if x1 > g_clip_x1 { x1 = g_clip_x1 }
-    if y1 > g_clip_y1 { y1 = g_clip_y1 }
-    if x0 >= x1 or y0 >= y1 { return 0 }
-    c32 = col & 4294967295
-    pair = c32 | (c32 << 32)
-    stride = g_fb_w * 4
-    base = g_fb_ptr
-    py = y0
-    loop py < y1 {
-        row = base + py * stride
-        px = x0
-        if (px & 1) == 1 {
-            _wr32_px(row + px * 4, c32)
-            px += 1
-        }
-        loop px + 1 < x1 {
-            atomic.store(row + px * 4, pair)
-            px += 2
-        }
-        if px < x1 {
-            _wr32_px(row + px * 4, c32)
-        }
-        py += 1
-    }
-    return 0
-}
-
-@no_alloc
-fn fb_hline(x: i64, y: i64, w: i64, col: i64) -> i64 = fb_fill_rect(x, y, w, 1, col)
-
-@no_alloc
-fn fb_vline(x: i64, y: i64, h: i64, col: i64) -> i64 = fb_fill_rect(x, y, 1, h, col)
-
-@no_alloc
-fn fb_stroke_rect(x: i64, y: i64, w: i64, h: i64, col: i64) -> i64 {
-    if w <= 0 or h <= 0 { return 0 }
-    fb_hline(x, y, w, col)
-    fb_hline(x, y + h - 1, w, col)
-    fb_vline(x, y, h, col)
-    fb_vline(x + w - 1, y, h, col)
-    return 0
-}
-
-@no_alloc
-fn fb_draw_char(x: i64, y: i64, ch: i64, col: i64, sc: i64) -> i64 {
-    if ch <= 32 or ch > 126 { return 0 }
-    if x + 8 * sc <= g_clip_x0 or x >= g_clip_x1 { return 0 }
-    if y + 16 * sc <= g_clip_y0 or y >= g_clip_y1 { return 0 }
-    c32 = col & 4294967295
-    stride = g_fb_w * 4
-    base = g_fb_ptr
-    for ry in 0..16 {
-        bits = font8x16.font_row(ch, ry)
-        if bits != 0 {
-            for rx in 0..8 {
-                if ((bits >> (7 - rx)) & 1) == 1 {
-                    if sc == 1 {
-                        px = x + rx
-                        py = y + ry
-                        if px >= g_clip_x0 and px < g_clip_x1 and py >= g_clip_y0 and py < g_clip_y1 {
-                            _wr32_px(base + py * stride + px * 4, c32)
-                        }
-                    } else {
-                        fb_fill_rect(x + rx * sc, y + ry * sc, sc, sc, c32)
-                    }
-                }
-            }
-        }
-    }
-    return 0
-}
-
-@no_alloc
-fn fb_draw_str(x: i64, y: i64, s: []u8, col: i64, sc: i64) -> i64 {
-    cx = x
-    step = 8 * sc
-    for i in 0..s.len {
-        if cx >= g_clip_x1 { return cx }
-        fb_draw_char(cx, y, s[i], col, sc)
-        cx += step
-    }
-    return cx
-}
+@no_alloc fn fb_draw_char(x: i64, y: i64, ch: i64, col: i64, sc: i64) -> i64 = gfx.draw_char(x, y, ch, col, sc)
+@no_alloc fn fb_draw_str(x: i64, y: i64, s: []u8, col: i64, sc: i64) -> i64 = gfx.draw_str(x, y, s, col, sc)
 
 @no_alloc
 fn fb_draw_mem(x: i64, y: i64, ptr: i64, n: i64, col: i64, sc: i64) -> i64 {
@@ -217,7 +96,7 @@ fn fb_draw_mem(x: i64, y: i64, ptr: i64, n: i64, col: i64, sc: i64) -> i64 {
             if c == 197 and c2 == 154 { m = 83 }
             if c == 197 and (c2 == 186 or c2 == 188) { m = 122 }
             if c == 197 and (c2 == 185 or c2 == 187) { m = 90 }
-            fb_draw_char(cx, y, m, col, sc)
+            gfx.draw_char(cx, y, m, col, sc)
             cx += step
             i += 2
         } else if c == 226 and i + 2 < n {
@@ -225,11 +104,11 @@ fn fb_draw_mem(x: i64, y: i64, ptr: i64, n: i64, col: i64, sc: i64) -> i64 {
             c3 = arena.rd8(ptr + i + 2)
             m = 45
             if c2 == 134 and c3 == 146 { m = 62 }
-            fb_draw_char(cx, y, m, col, sc)
+            gfx.draw_char(cx, y, m, col, sc)
             cx += step
             i += 3
         } else {
-            fb_draw_char(cx, y, c, col, sc)
+            gfx.draw_char(cx, y, c, col, sc)
             cx += step
             i += 1
         }
@@ -240,13 +119,13 @@ fn fb_draw_mem(x: i64, y: i64, ptr: i64, n: i64, col: i64, sc: i64) -> i64 {
 @no_alloc
 fn fb_draw_i64(x: i64, y: i64, val: i64, col: i64, sc: i64) -> i64 {
     if val == 0 {
-        fb_draw_char(x, y, 48, col, sc)
+        gfx.draw_char(x, y, 48, col, sc)
         return x + 8 * sc
     }
     v = val
     cx = x
     if val < 0 {
-        fb_draw_char(cx, y, 45, col, sc)
+        gfx.draw_char(cx, y, 45, col, sc)
         cx += 8 * sc
         v = 0 - val
     }
@@ -258,7 +137,7 @@ fn fb_draw_i64(x: i64, y: i64, val: i64, col: i64, sc: i64) -> i64 {
     }
     k = nd - 1
     loop k >= 0 {
-        fb_draw_char(cx, y, _fb_num[k], col, sc)
+        gfx.draw_char(cx, y, _fb_num[k], col, sc)
         cx += 8 * sc
         k -= 1
     }
@@ -267,12 +146,7 @@ fn fb_draw_i64(x: i64, y: i64, val: i64, col: i64, sc: i64) -> i64 {
 
 @no_alloc
 fn fb_save_ppm_str(s: []u8) -> i64 {
-    m = s.len
-    if m > 511 { m = 511 }
-    for i in 0..m { _fb_path[i] = s[i] }
-    _fb_path[m] = 0
-    psl = _fb_path[0..512]
-    return fb_save_ppm(sys.slice_ptr(psl), m)
+    return gfx.save_ppm(s)
 }
 
 @no_alloc
@@ -280,89 +154,5 @@ fn fb_save_ppm(path_ptr: i64, path_len: i64) -> i64 {
     m = path_len
     if m > 511 { m = 511 }
     for i in 0..m { _fb_path[i] = arena.rd8(path_ptr + i) }
-    _fb_path[m] = 0
-    psl = _fb_path[0..512]
-    # O_WRONLY | O_CREAT | O_TRUNC = 0x241 (577), mode 0644 (420)
-    fd = sys.open(sys.slice_ptr(psl), 577, 420)
-    if fd < 0 { return -1 }
-
-    # Header: "P6\n<W> <H>\n255\n"
-    hp = 0
-    _fb_ppm_hdr[hp] = 80
-    hp += 1
-    _fb_ppm_hdr[hp] = 54
-    hp += 1
-    _fb_ppm_hdr[hp] = 10
-    hp += 1
-    w = g_fb_w
-    nd = 0
-    loop w > 0 {
-        _fb_num[nd] = 48 + (w % 10)
-        nd += 1
-        w = w / 10
-    }
-    k = nd - 1
-    loop k >= 0 {
-        _fb_ppm_hdr[hp] = _fb_num[k]
-        hp += 1
-        k -= 1
-    }
-    _fb_ppm_hdr[hp] = 32
-    hp += 1
-    h = g_fb_h
-    nd = 0
-    loop h > 0 {
-        _fb_num[nd] = 48 + (h % 10)
-        nd += 1
-        h = h / 10
-    }
-    k = nd - 1
-    loop k >= 0 {
-        _fb_ppm_hdr[hp] = _fb_num[k]
-        hp += 1
-        k -= 1
-    }
-    _fb_ppm_hdr[hp] = 10
-    hp += 1
-    _fb_ppm_hdr[hp] = 50
-    hp += 1
-    _fb_ppm_hdr[hp] = 53
-    hp += 1
-    _fb_ppm_hdr[hp] = 53
-    hp += 1
-    _fb_ppm_hdr[hp] = 10
-    hp += 1
-    hsl = _fb_ppm_hdr[0..64]
-    sys.write(fd, sys.slice_ptr(hsl), hp)
-
-    rsl = _fb_ppm_row[0..16384]
-    rp = sys.slice_ptr(rsl)
-    stride = g_fb_w * 4
-    base = g_fb_ptr
-    for py in 0..g_fb_h {
-        row = base + py * stride
-        op = 0
-        px = 0
-        loop px + 1 < g_fb_w {
-            q = atomic.load(row + px * 4)
-            _fb_ppm_row[op] = (q >> 16) & 255
-            _fb_ppm_row[op + 1] = (q >> 8) & 255
-            _fb_ppm_row[op + 2] = q & 255
-            _fb_ppm_row[op + 3] = (q >> 48) & 255
-            _fb_ppm_row[op + 4] = (q >> 40) & 255
-            _fb_ppm_row[op + 5] = (q >> 32) & 255
-            op += 6
-            px += 2
-        }
-        if px < g_fb_w {
-            w32 = atomic.load((row + px * 4) & -8)
-            _fb_ppm_row[op] = (w32 >> 16) & 255
-            _fb_ppm_row[op + 1] = (w32 >> 8) & 255
-            _fb_ppm_row[op + 2] = w32 & 255
-            op += 3
-        }
-        sys.write(fd, rp, op)
-    }
-    sys.close(fd)
-    return 0
+    return gfx.save_ppm(_fb_path[0..m])
 }

@@ -4,7 +4,12 @@
 
 import std.arena
 import std.atomic
+import std.file
+import std.fmt
+import std.fs
+import std.json_scan
 import std.sys
+import std.toml
 import vfs
 
 buf _ops_src[1024]
@@ -29,9 +34,17 @@ buf _ops_a3[512]
 buf _ops_a4[64]
 buf _ops_env0[64]
 buf _ops_env1[64]
+buf _ops_qsrc[65536]
+buf _ops_qdst[65536]
+buf _ops_dc_dents[16384]
+buf _ops_dc_stat[144]
+buf _ops_csrc[1024]
+buf _ops_cdst[1024]
+buf _ops_sh_cmd[2048]
 
 var g_ops_out_len, g_ops_title_len, g_ops_rc, g_ops_has_out: i64
 var g_ops_bin_len, g_ops_tool_cnt, g_ops_tool_sel, g_ops_cfg_loaded: i64
+var g_ops_last_copy_bytes, g_ops_last_copy_files, g_ops_last_copy_dirs: i64
 var _ops_tn_len0, _ops_tn_len1, _ops_tn_len2, _ops_tn_len3, _ops_tn_len4, _ops_tn_len5, _ops_tn_len6, _ops_tn_len7: i64
 var _ops_tc_len0, _ops_tc_len1, _ops_tc_len2, _ops_tc_len3, _ops_tc_len4, _ops_tc_len5, _ops_tc_len6, _ops_tc_len7: i64
 
@@ -50,40 +63,19 @@ var _ops_tc_len0, _ops_tc_len1, _ops_tc_len2, _ops_tc_len3, _ops_tc_len4, _ops_t
     atomic.store(addr, v)
 }
 
-@no_alloc fn _ops_ptr_out() -> i64 {
-    s = _ops_out[0..16384]
-    return sys.slice_ptr(s)
-}
+@no_alloc fn _ops_ptr_out() -> i64 = _ops_out.ptr
 
-@no_alloc fn _ops_ptr_title() -> i64 {
-    s = _ops_title[0..128]
-    return sys.slice_ptr(s)
-}
+@no_alloc fn _ops_ptr_title() -> i64 = _ops_title.ptr
 
-@no_alloc fn _ops_ptr_bin() -> i64 {
-    s = _ops_strata_bin[0..512]
-    return sys.slice_ptr(s)
-}
+@no_alloc fn _ops_ptr_bin() -> i64 = _ops_strata_bin.ptr
 
-@no_alloc fn _ops_ptr_src() -> i64 {
-    s = _ops_src[0..1024]
-    return sys.slice_ptr(s)
-}
+@no_alloc fn _ops_ptr_src() -> i64 = _ops_src.ptr
 
-@no_alloc fn _ops_ptr_dst() -> i64 {
-    s = _ops_dst[0..1024]
-    return sys.slice_ptr(s)
-}
+@no_alloc fn _ops_ptr_dst() -> i64 = _ops_dst.ptr
 
-@no_alloc fn _ops_ptr_io() -> i64 {
-    s = _ops_io[0..262144]
-    return sys.slice_ptr(s)
-}
+@no_alloc fn _ops_ptr_io() -> i64 = _ops_io.ptr
 
-@no_alloc fn _ops_ptr_cfg() -> i64 {
-    s = _ops_cfg[0..8192]
-    return sys.slice_ptr(s)
-}
+@no_alloc fn _ops_ptr_cfg() -> i64 = _ops_cfg.ptr
 
 @no_alloc fn _ops_ptr_tn(i: i64) -> i64 {
     s = _ops_tool_names[0..512]
@@ -164,11 +156,7 @@ fn _set_tc_len(i: i64, n: i64) {
 
 @no_alloc
 fn _copy_str_c(dst: i64, s: []u8, max_n: i64) -> i64 {
-    m = s.len
-    if m >= max_n { m = max_n - 1 }
-    for i in 0..m { arena.wr8(dst + i, s[i]) }
-    arena.wr8(dst + m, 0)
-    return m
+    return fmt.finish_cstr(dst, max_n, fmt.put_str(dst, max_n, 0, s))
 }
 
 @no_alloc
@@ -214,65 +202,11 @@ fn _ops_cstr_eq_mem(a: i64, b: i64) -> i64 {
 @no_alloc
 fn _ops_set_copy_ok_msg(bytes: i64) {
     op = _ops_ptr_out()
-    msg = "Copied file: "
-    pos = 0
-    for i in 0..msg.len {
-        arena.wr8(op + pos, msg[i])
-        pos += 1
-    }
-    # Format byte count (and MB when >= 1 MiB)
-    tmp = _ops_ptr_dst()
-    if bytes == 0 {
-        arena.wr8(op + pos, 48)
-        pos += 1
-    } else {
-        v = bytes
-        dn = 0
-        loop v > 0 and dn < 24 {
-            arena.wr8(tmp + dn, 48 + (v % 10))
-            v = v / 10
-            dn += 1
-        }
-        loop dn > 0 {
-            dn -= 1
-            arena.wr8(op + pos, arena.rd8(tmp + dn))
-            pos += 1
-        }
-    }
-    suf = " bytes"
-    for j in 0..suf.len {
-        arena.wr8(op + pos, suf[j])
-        pos += 1
-    }
     if bytes >= 1048576 {
-        mb = bytes / 1048576
-        p2 = " ("
-        for k in 0..p2.len {
-            arena.wr8(op + pos, p2[k])
-            pos += 1
-        }
-        v2 = mb
-        dn2 = 0
-        loop v2 > 0 and dn2 < 16 {
-            arena.wr8(tmp + dn2, 48 + (v2 % 10))
-            v2 = v2 / 10
-            dn2 += 1
-        }
-        loop dn2 > 0 {
-            dn2 -= 1
-            arena.wr8(op + pos, arena.rd8(tmp + dn2))
-            pos += 1
-        }
-        s2 = " MB)"
-        for k in 0..s2.len {
-            arena.wr8(op + pos, s2[k])
-            pos += 1
-        }
+        g_ops_out_len = fmt(op, 16384, "Copied file: {bytes} bytes ({bytes / 1048576} MB)\n")
+    } else {
+        g_ops_out_len = fmt(op, 16384, "Copied file: {bytes} bytes\n")
     }
-    arena.wr8(op + pos, 10)
-    pos += 1
-    arena.wr8(op + pos, 0)
-    g_ops_out_len = pos
     g_ops_rc = 0
     g_ops_has_out = 1
 }
@@ -318,6 +252,173 @@ fn ops_copy_file(src_ptr: i64, dst_ptr: i64) -> i64 {
     sys.close(out_fd)
     g_ops_last_copy_bytes = tot
     return rc
+}
+
+@no_alloc
+fn _ops_cstr_len(p: i64) -> i64 {
+    i = 0
+    loop i < 1020 and arena.rd8(p + i) != 0 { i += 1 }
+    return i
+}
+
+@no_alloc
+fn _ops_is_subpath(parent_p: i64, child_p: i64) -> i64 {
+    pl = _ops_cstr_len(parent_p)
+    cl = _ops_cstr_len(child_p)
+    if pl == 0 or cl <= pl { return 0 }
+    if pl == 1 and arena.rd8(parent_p) == 47 { return 1 }
+    for i in 0..pl {
+        if arena.rd8(parent_p + i) != arena.rd8(child_p + i) { return 0 }
+    }
+    if arena.rd8(child_p + pl) == 47 { return 1 }
+    return 0
+}
+
+@no_alloc
+fn _ops_is_dotdot(p: i64) -> i64 {
+    if arena.rd8(p) == 46 and arena.rd8(p + 1) == 46 and arena.rd8(p + 2) == 0 { return 1 }
+    l = _ops_cstr_len(p)
+    if l >= 3 and arena.rd8(p + l - 3) == 47 and arena.rd8(p + l - 2) == 46 and arena.rd8(p + l - 1) == 46 {
+        return 1
+    }
+    return 0
+}
+
+@no_alloc
+fn _ops_join_c(dir_p: i64, dir_l: i64, name_p: i64, name_l: i64, dst_p: i64, cap: i64) -> i64 {
+    pos = 0
+    i = 0
+    loop i < dir_l and pos < cap - 2 {
+        arena.wr8(dst_p + pos, arena.rd8(dir_p + i))
+        pos += 1
+        i += 1
+    }
+    if pos > 0 and arena.rd8(dst_p + pos - 1) != 47 and pos < cap - 2 {
+        arena.wr8(dst_p + pos, 47)
+        pos += 1
+    }
+    j = 0
+    loop j < name_l and pos < cap - 1 {
+        arena.wr8(dst_p + pos, arena.rd8(name_p + j))
+        pos += 1
+        j += 1
+    }
+    arena.wr8(dst_p + pos, 0)
+    return pos
+}
+
+@no_alloc
+fn _ops_copy_cstr(dst_p: i64, src_p: i64, cap: i64) -> i64 {
+    i = 0
+    loop i < cap - 1 {
+        c = arena.rd8(src_p + i)
+        if c == 0 { break }
+        arena.wr8(dst_p + i, c)
+        i += 1
+    }
+    arena.wr8(dst_p + i, 0)
+    return i
+}
+
+@no_alloc
+fn _ops_set_copy_dir_ok_msg(files: i64, dirs: i64, bytes: i64) {
+    op = _ops_ptr_out()
+    if bytes >= 1048576 {
+        g_ops_out_len = fmt(op, 16384, "Copied directory: {files} files, {dirs} dirs, {bytes} bytes ({bytes / 1048576} MB)\n")
+    } else {
+        g_ops_out_len = fmt(op, 16384, "Copied directory: {files} files, {dirs} dirs, {bytes} bytes\n")
+    }
+    g_ops_rc = 0
+    g_ops_has_out = 1
+}
+
+@no_alloc
+fn ops_copy_dir_rec(src_ptr: i64, dst_ptr: i64) -> i64 {
+    g_ops_last_copy_bytes = 0
+    g_ops_last_copy_files = 0
+    g_ops_last_copy_dirs = 0
+    if _ops_is_dotdot(src_ptr) == 1 { return -8 }
+    if _ops_cstr_eq_mem(src_ptr, dst_ptr) == 1 { return -5 }
+    if _ops_is_subpath(src_ptr, dst_ptr) == 1 { return -7 }
+    qsp = _ops_qsrc.ptr
+    qdp = _ops_qdst.ptr
+    dp = _ops_dc_dents.ptr
+    stp = _ops_dc_stat.ptr
+    csp = _ops_csrc.ptr
+    cdp = _ops_cdst.ptr
+    _ops_copy_cstr(qsp, src_ptr, 512)
+    _ops_copy_cstr(qdp, dst_ptr, 512)
+    qtop = 1
+    tot_bytes = 0
+    tot_files = 0
+    tot_dirs = 0
+    loop qtop > 0 {
+        qtop -= 1
+        cur_s = qsp + qtop * 512
+        cur_d = qdp + qtop * 512
+        mrc = sys.mkdir(cur_d, 493)
+        if mrc < 0 and mrc != -17 {
+            return -2
+        }
+        # Confirm target exists as a directory (reject collision with a regular file)
+        chk = sys.open(cur_d, 65536, 0)
+        if chk < 0 { return -2 }
+        sys.close(chk)
+        tot_dirs += 1
+        csl = _ops_cstr_len(cur_s)
+        cdl = _ops_cstr_len(cur_d)
+        dfd = sys.open(cur_s, 65536, 0)
+        if dfd < 0 { return -1 }
+        loop 1 == 1 {
+            nr = sys.getdents64(dfd, dp, 16384)
+            if nr <= 0 { break }
+            off = 0
+            loop off < nr {
+                reclen = fs.rd_u16(dp + off + 16)
+                if reclen <= 0 { break }
+                np = dp + off + 19
+                nl = _ops_cstr_len(np)
+                is_dot = 0
+                if nl == 1 and arena.rd8(np) == 46 { is_dot = 1 }
+                if nl == 2 and arena.rd8(np) == 46 and arena.rd8(np + 1) == 46 { is_dot = 1 }
+                if is_dot == 0 and nl > 0 {
+                    _ops_join_c(cur_s, csl, np, nl, csp, 511)
+                    _ops_join_c(cur_d, cdl, np, nl, cdp, 511)
+                    if sys.lstat(csp, stp) == 0 {
+                        mode = fs.rd_u32(stp + 24)
+                        ft = mode & 61440
+                        if ft == 16384 {
+                            if qtop >= 128 {
+                                sys.close(dfd)
+                                return -9
+                            }
+                            _ops_copy_cstr(qsp + qtop * 512, csp, 512)
+                            _ops_copy_cstr(qdp + qtop * 512, cdp, 512)
+                            qtop += 1
+                        } else if ft == 32768 {
+                            crc = ops_copy_file(csp, cdp)
+                            if crc != 0 {
+                                sys.close(dfd)
+                                return crc
+                            }
+                            fperm = mode & 511
+                            if (fperm & 73) != 0 {
+                                sys.chmod(cdp, fperm)
+                            }
+                            tot_files += 1
+                            tot_bytes += g_ops_last_copy_bytes
+                        }
+                    }
+                }
+                off += reclen
+            }
+        }
+        sys.close(dfd)
+    }
+    g_ops_last_copy_bytes = tot_bytes
+    g_ops_last_copy_files = tot_files
+    g_ops_last_copy_dirs = tot_dirs
+    return 0
 }
 
 @no_alloc
@@ -394,12 +495,32 @@ fn ops_do_pane_op(op_kind: i64, src_pane: i64, dst_pane: i64) -> i64 {
     if sl <= 0 { return -1 }
     knd = vfs.v_eget(src_pane, cur, 2)
     if op_kind == 5 {
-        if knd == 1 {
-            _set_title("F5 Copy")
-            _set_out_msg("Refused: cannot copy a directory directly (enter directory to copy files).\n", -6)
-            return -6
-        }
         _build_dst_same_name(dst_pane, sp, sl, dp)
+        if knd == 1 {
+            rc = ops_copy_dir_rec(sp, dp)
+            vfs.v_refresh(dst_pane)
+            _set_title("F5 Copy")
+            if rc == 0 {
+                _ops_set_copy_dir_ok_msg(g_ops_last_copy_files, g_ops_last_copy_dirs, g_ops_last_copy_bytes)
+            } else if rc == -8 {
+                _set_out_msg("Refused: cannot copy parent entry '..'.\n", rc)
+            } else if rc == -7 {
+                _set_out_msg("Refused: cannot copy a directory into itself.\n", rc)
+            } else if rc == -5 {
+                _set_out_msg("Refused: source and destination are the same directory.\n", rc)
+            } else if rc == -9 {
+                _set_out_msg("Copy failed: directory tree exceeds 128 queued subdirectories.\n", rc)
+            } else if rc == -4 {
+                _set_out_msg("Copy write failed (disk full / ENOSPC or read-only destination).\n", rc)
+            } else if rc == -3 {
+                _set_out_msg("Copy read failed (I/O error on source file).\n", rc)
+            } else if rc == -2 {
+                _set_out_msg("Copy failed: cannot create destination directory or file.\n", rc)
+            } else {
+                _set_out_msg("Copy failed: cannot open source directory or file.\n", rc)
+            }
+            return rc
+        }
         rc = ops_copy_file(sp, dp)
         vfs.v_refresh(dst_pane)
         _set_title("F5 Copy")
@@ -448,15 +569,6 @@ fn ops_do_pane_op(op_kind: i64, src_pane: i64, dst_pane: i64) -> i64 {
 }
 
 @no_alloc
-fn _eq_span(ptr: i64, n: i64, lit: []u8) -> i64 {
-    if n != lit.len { return 0 }
-    for i in 0..n {
-        if arena.rd8(ptr + i) != lit[i] { return 0 }
-    }
-    return 1
-}
-
-@no_alloc
 fn _load_default_cfg() {
     g_ops_bin_len = _copy_str_c(_ops_ptr_bin(), "/home/user/Strata/build/strata", 512)
     g_ops_tool_cnt = 0
@@ -472,14 +584,8 @@ fn ops_load_config() -> i64 {
     if g_ops_cfg_loaded == 1 { return g_ops_tool_cnt }
     g_ops_cfg_loaded = 1
     _load_default_cfg()
-    tsl = _ops_tmp[0..512]
-    tp = sys.slice_ptr(tsl)
-    _copy_str_c(tp, "strcomander.toml", 512)
-    fd = sys.open(tp, 0, 0)
-    if fd < 0 { return g_ops_tool_cnt }
     cp = _ops_ptr_cfg()
-    nr = sys.read(fd, cp, 8191)
-    sys.close(fd)
+    nr = file.read_all("strcomander.toml", cp, 8191)
     if nr <= 0 { return g_ops_tool_cnt }
     arena.wr8(cp + nr, 0)
     sec = 0
@@ -490,26 +596,20 @@ fn ops_load_config() -> i64 {
         loop pos < nr and arena.rd8(cp + pos) != 10 { pos += 1 }
         le = pos
         if pos < nr and arena.rd8(cp + pos) == 10 { pos += 1 }
-        loop ls < le and (arena.rd8(cp + ls) == 32 or arena.rd8(cp + ls) == 9) { ls += 1 }
-        loop le > ls and (arena.rd8(cp + le - 1) == 13 or arena.rd8(cp + le - 1) == 32 or arena.rd8(cp + le - 1) == 9) { le -= 1 }
+        ls = toml.trim_left(cp, ls, le)
+        le = toml.trim_right(cp, ls, le)
         if ls >= le or arena.rd8(cp + ls) == 35 { continue }
         if arena.rd8(cp + ls) == 91 {
-            if _eq_span(cp + ls, le - ls, "[strata]") == 1 {
-                sec = 1
-            } else if _eq_span(cp + ls, le - ls, "[tools]") == 1 {
-                sec = 2
-            } else {
-                sec = 0
-            }
+            sec = 0
+            if toml.match_key(cp, ls, le, "[strata]") == 1 { sec = 1 }
+            else if toml.match_key(cp, ls, le, "[tools]") == 1 { sec = 2 }
             continue
         }
         eq = ls
         loop eq < le and arena.rd8(cp + eq) != 61 { eq += 1 }
         if eq >= le { continue }
-        ke = eq
-        loop ke > ls and (arena.rd8(cp + ke - 1) == 32 or arena.rd8(cp + ke - 1) == 9) { ke -= 1 }
-        vs = eq + 1
-        loop vs < le and (arena.rd8(cp + vs) == 32 or arena.rd8(cp + vs) == 9) { vs += 1 }
+        ke = toml.trim_right(cp, ls, eq)
+        vs = toml.trim_left(cp, eq + 1, le)
         ve = le
         if vs < ve and arena.rd8(cp + vs) == 34 {
             vs += 1
@@ -517,7 +617,7 @@ fn ops_load_config() -> i64 {
         }
         kl = ke - ls
         vl = ve - vs
-        if sec == 1 and _eq_span(cp + ls, kl, "bin") == 1 and vl > 0 {
+        if sec == 1 and toml.match_key(cp, ls, ke, "bin") == 1 and vl > 0 {
             m = vl
             if m > 510 { m = 510 }
             bp = _ops_ptr_bin()
@@ -620,6 +720,65 @@ fn ops_run_capture(bin_ptr: i64, a1: i64, a2: i64, a3: i64, a4: i64) -> i64 {
     rc = (st >> 8) & 255
     g_ops_rc = rc
     g_ops_has_out = 1
+    return rc
+}
+
+@no_alloc
+fn ops_run_shell(cwd_ptr: i64, cwd_len: i64, cmd_ptr: i64, cmd_len: i64) -> i64 {
+    if cmd_len <= 0 { return 0 }
+    # Title: "$ <cmd>"
+    tp = _ops_ptr_title()
+    arena.wr8(tp, 36)
+    arena.wr8(tp + 1, 32)
+    tl = cmd_len
+    if tl > 96 { tl = 96 }
+    for ti in 0..tl { arena.wr8(tp + 2 + ti, arena.rd8(cmd_ptr + ti)) }
+    arena.wr8(tp + 2 + tl, 0)
+    g_ops_title_len = tl + 2
+    # Build: cd '<escaped_cwd>' && <cmd>
+    scp = _ops_sh_cmd.ptr
+    pos = 0
+    pref = "cd '"
+    for pi in 0..pref.len {
+        arena.wr8(scp + pos, pref[pi])
+        pos += 1
+    }
+    ci = 0
+    loop ci < cwd_len and pos < 1900 {
+        ch = arena.rd8(cwd_ptr + ci)
+        if ch == 39 {
+            # '\''
+            arena.wr8(scp + pos, 39)
+            arena.wr8(scp + pos + 1, 92)
+            arena.wr8(scp + pos + 2, 39)
+            arena.wr8(scp + pos + 3, 39)
+            pos += 4
+        } else {
+            arena.wr8(scp + pos, ch)
+            pos += 1
+        }
+        ci += 1
+    }
+    mid = "' && "
+    for mi in 0..mid.len {
+        arena.wr8(scp + pos, mid[mi])
+        pos += 1
+    }
+    ki = 0
+    loop ki < cmd_len and pos < 2040 {
+        arena.wr8(scp + pos, arena.rd8(cmd_ptr + ki))
+        pos += 1
+        ki += 1
+    }
+    arena.wr8(scp + pos, 0)
+    sh_p = _ops_sh.ptr
+    dc_p = _ops_dashc.ptr
+    _copy_str_c(sh_p, "/bin/sh", 16)
+    _copy_str_c(dc_p, "-c", 8)
+    rc = ops_run_capture(sh_p, dc_p, scp, 0, 0)
+    if g_ops_out_len == 0 and rc == 0 {
+        _set_out_msg("(done, exit 0)\n", 0)
+    }
     return rc
 }
 
@@ -759,34 +918,13 @@ buf _pc_av[96]
 var g_pc_active, g_pc_state, g_pc_pid, g_pc_pgid, g_pc_uptime, g_pc_rss_kb, g_pc_threads: i64
 var g_pc_sid_len, g_pc_name_len, g_pc_prof_len, g_pc_err_len, g_pc_bin_len, g_pc_prev_len, g_pc_out_len, g_pc_has_prev: i64
 
-@no_alloc fn _pc_ptr_out() -> i64 {
-    s = _pc_out[0..4096]
-    return sys.slice_ptr(s)
-}
-@no_alloc fn _pc_ptr_sid() -> i64 {
-    s = _pc_sid[0..64]
-    return sys.slice_ptr(s)
-}
-@no_alloc fn _pc_ptr_name() -> i64 {
-    s = _pc_name[0..128]
-    return sys.slice_ptr(s)
-}
-@no_alloc fn _pc_ptr_prof() -> i64 {
-    s = _pc_prof[0..32]
-    return sys.slice_ptr(s)
-}
-@no_alloc fn _pc_ptr_err() -> i64 {
-    s = _pc_err[0..192]
-    return sys.slice_ptr(s)
-}
-@no_alloc fn _pc_ptr_bin() -> i64 {
-    s = _pc_bin[0..512]
-    return sys.slice_ptr(s)
-}
-@no_alloc fn _pc_ptr_prev() -> i64 {
-    s = _pc_prev[0..512]
-    return sys.slice_ptr(s)
-}
+@no_alloc fn _pc_ptr_out() -> i64 = _pc_out.ptr
+@no_alloc fn _pc_ptr_sid() -> i64 = _pc_sid.ptr
+@no_alloc fn _pc_ptr_name() -> i64 = _pc_name.ptr
+@no_alloc fn _pc_ptr_prof() -> i64 = _pc_prof.ptr
+@no_alloc fn _pc_ptr_err() -> i64 = _pc_err.ptr
+@no_alloc fn _pc_ptr_bin() -> i64 = _pc_bin.ptr
+@no_alloc fn _pc_ptr_prev() -> i64 = _pc_prev.ptr
 
 @no_alloc fn ops_proc_meta(k: i64) -> i64 {
     if k == 0 { return g_pc_active }
@@ -811,53 +949,38 @@ var g_pc_sid_len, g_pc_name_len, g_pc_prof_len, g_pc_err_len, g_pc_bin_len, g_pc
 @no_alloc fn ops_proc_out_len() -> i64 = g_pc_out_len
 
 @no_alloc
-fn _pc_find_key(base: i64, n: i64, key: []u8) -> i64 {
-    kl = key.len
+fn _pc_has_substr(base: i64, n: i64, needle: []u8) -> i64 {
+    nl = needle.len
     i = 0
-    loop i + kl <= n {
+    loop i + nl <= n {
         ok = 1
-        for j in 0..kl {
-            if arena.rd8(base + i + j) != key[j] {
-                ok = 0
-                break
-            }
+        for j in 0..nl {
+            if arena.rd8(base + i + j) != needle[j] { ok = 0; break }
         }
-        if ok == 1 { return i + kl }
+        if ok == 1 { return 1 }
         i += 1
     }
-    return -1
+    return 0
 }
 
 @no_alloc
 fn _pc_json_i64(base: i64, n: i64, key: []u8, fallback: i64) -> i64 {
-    pos = _pc_find_key(base, n, key)
-    if pos < 0 { return fallback }
-    loop pos < n and (arena.rd8(base + pos) == 32 or arena.rd8(base + pos) == 9) { pos += 1 }
-    v = 0
-    got = 0
-    loop pos < n {
-        c = arena.rd8(base + pos)
-        if c < 48 or c > 57 { break }
-        v = v * 10 + (c - 48)
-        got = 1
-        pos += 1
-    }
-    if got == 0 { return fallback }
+    if json_scan.find_key(base, n, key, 0) < 0 { return fallback }
+    v = json_scan.extract_int(base, n, key, 0)
+    if v < 0 { return fallback }
     return v
 }
 
 @no_alloc
 fn _pc_json_str(base: i64, n: i64, key: []u8, dst: i64, cap: i64) -> i64 {
-    pos = _pc_find_key(base, n, key)
-    if pos < 0 { return 0 }
-    loop pos < n and arena.rd8(base + pos) != 34 { pos += 1 }
-    if pos >= n { return 0 }
-    pos += 1
+    vs = json_scan.str_val_start(base, n, key, 0)
+    if vs < 0 { return 0 }
+    ve = json_scan.str_val_end(base, n, vs)
     ol = 0
-    loop pos < n and ol + 1 < cap {
+    pos = vs
+    loop pos < ve and ol + 1 < cap {
         c = arena.rd8(base + pos)
-        if c == 34 { break }
-        if c == 92 and pos + 1 < n {
+        if c == 92 and pos + 1 < ve {
             pos += 1
             c = arena.rd8(base + pos)
         }
@@ -954,18 +1077,18 @@ fn _pc_parse_resp(rc: i64, op_name: []u8) {
     op = _pc_ptr_out()
     n = g_pc_out_len
     g_pc_active = 1
-    if rc != 0 or _pc_find_key(op, n, "\"ok\":true") < 0 {
-        el = _pc_json_str(op, n, "\"code\":", _pc_ptr_err(), 192)
+    if rc != 0 or json_scan.extract_bool(op, n, "ok", 0) != 1 {
+        el = _pc_json_str(op, n, "code", _pc_ptr_err(), 192)
         if el > 0 and el + 2 < 190 {
             arena.wr8(_pc_ptr_err() + el, 58)
             arena.wr8(_pc_ptr_err() + el + 1, 32)
-            el2 = _pc_json_str(op, n, "\"error\":", _pc_ptr_err() + el + 2, 192 - el - 2)
+            el2 = _pc_json_str(op, n, "error", _pc_ptr_err() + el + 2, 192 - el - 2)
             g_pc_err_len = el + 2 + el2
         } else {
-            g_pc_err_len = _pc_json_str(op, n, "\"error\":", _pc_ptr_err(), 192)
+            g_pc_err_len = _pc_json_str(op, n, "error", _pc_ptr_err(), 192)
         }
         g_pc_state = 4
-        if _pc_find_key(op, n, "E_PROD_BINARY") >= 0 {
+        if _pc_has_substr(op, n, "E_PROD_BINARY") == 1 {
             g_pc_pid = 0
             g_pc_rss_kb = 0
             g_pc_threads = 0
@@ -973,27 +1096,27 @@ fn _pc_parse_resp(rc: i64, op_name: []u8) {
         return
     }
     g_pc_err_len = 0
-    g_pc_pid = _pc_json_i64(op, n, "\"pid\":", g_pc_pid)
-    g_pc_pgid = _pc_json_i64(op, n, "\"pgid\":", g_pc_pgid)
-    g_pc_uptime = _pc_json_i64(op, n, "\"uptime_s\":", 0)
-    g_pc_rss_kb = _pc_json_i64(op, n, "\"rss_kb\":", 0)
-    g_pc_threads = _pc_json_i64(op, n, "\"threads\":", 0)
-    sl = _pc_json_str(op, n, "\"session\":", _pc_ptr_sid(), 64)
+    g_pc_pid = _pc_json_i64(op, n, "pid", g_pc_pid)
+    g_pc_pgid = _pc_json_i64(op, n, "pgid", g_pc_pgid)
+    g_pc_uptime = _pc_json_i64(op, n, "uptime_s", 0)
+    g_pc_rss_kb = _pc_json_i64(op, n, "rss_kb", 0)
+    g_pc_threads = _pc_json_i64(op, n, "threads", 0)
+    sl = _pc_json_str(op, n, "session", _pc_ptr_sid(), 64)
     if sl > 0 { g_pc_sid_len = sl }
-    pl = _pc_json_str(op, n, "\"profile\":", _pc_ptr_prof(), 32)
+    pl = _pc_json_str(op, n, "profile", _pc_ptr_prof(), 32)
     if pl > 0 { g_pc_prof_len = pl }
-    bl = _pc_json_str(op, n, "\"bin\":", _pc_ptr_bin(), 512)
+    bl = _pc_json_str(op, n, "bin", _pc_ptr_bin(), 512)
     if bl > 0 {
         g_pc_bin_len = bl
         _pc_set_basename(_pc_ptr_bin(), bl)
     }
-    pvl = _pc_json_str(op, n, "\"prev_bin\":", _pc_ptr_prev(), 512)
+    pvl = _pc_json_str(op, n, "prev_bin", _pc_ptr_prev(), 512)
     g_pc_prev_len = pvl
     g_pc_has_prev = 0
     if pvl > 0 { g_pc_has_prev = 1 }
-    if _pc_find_key(op, n, "\"state\":\"RUNNING\"") >= 0 {
+    if _pc_has_substr(op, n, "\"state\":\"RUNNING\"") == 1 {
         g_pc_state = 1
-    } else if _pc_find_key(op, n, "\"state\":\"PAUSED\"") >= 0 {
+    } else if _pc_has_substr(op, n, "\"state\":\"PAUSED\"") == 1 {
         g_pc_state = 2
     } else {
         g_pc_state = 3

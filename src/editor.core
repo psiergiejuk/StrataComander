@@ -3,6 +3,7 @@
 //! and live JSON validity checking.
 
 import std.arena
+import std.file
 import std.sys
 import vfs
 
@@ -12,15 +13,9 @@ buf _ed_path[1024]
 var g_ed_len, g_ed_path_len, g_ed_cursor, g_ed_scroll, g_ed_kind, g_ed_dirty, g_ed_valid_json: i64
 var g_ed_cur_line, g_ed_cur_col: i64
 
-@no_alloc fn ed_ptr() -> i64 {
-    s = _ed_buf[0..65536]
-    return sys.slice_ptr(s)
-}
+@no_alloc fn ed_ptr() -> i64 = _ed_buf.ptr
 
-@no_alloc fn ed_path_ptr() -> i64 {
-    s = _ed_path[0..1024]
-    return sys.slice_ptr(s)
-}
+@no_alloc fn ed_path_ptr() -> i64 = _ed_path.ptr
 
 @no_alloc
 fn ed_meta(k: i64) -> i64 {
@@ -103,12 +98,9 @@ fn ed_open_selected(pane: i64) -> i64 {
     pp = ed_path_ptr()
     pl = vfs.v_copy_child_path(pane, cur, pp, 1024)
     if pl <= 0 { return -1 }
-    fd = sys.open(pp, 0, 0)
-    if fd < 0 { return -1 }
     bp = ed_ptr()
-    nr = sys.read(fd, bp, 65535)
-    sys.close(fd)
-    if nr < 0 { nr = 0 }
+    nr = file.read_cstr(pp, bp, 65535)
+    if nr < 0 { return -1 }
     arena.wr8(bp + nr, 0)
     g_ed_len = nr
     g_ed_path_len = pl

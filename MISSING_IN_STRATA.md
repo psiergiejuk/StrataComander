@@ -1,5 +1,7 @@
 # Braki i poprawki znalezione w STRATA podczas budowy StrataComander
 
+> **Status: dokument historyczny (archiwalny).** Poniższe notatki pochodzą z wczesnego dogfoodingu wobec `Strata@7f18115` (gdy kompilator mieszkał w `compiler/stratac.core`, przed podziałem do `compiler/src/*.core` w R42 oraz przed usunięciem Python Stage 0 do tagu `legacy-python-stage0`).
+
 Lista aktualizowana na bieżąco podczas prawdziwego dogfoodingu natywnego GUI w czystej STRATA (wobec `Strata@7f18115`).
 
 ## P0 — krytyczne bugi kompilatora / blokujące projekty spoza repo `Strata`
