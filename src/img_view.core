@@ -1,0 +1,358 @@
+//! Zero-libc image preview renderer for StrataComander Quick-View (`kind == 10`).
+//! Decodes PNG, BMP, PPM, PGM, and TGA natively via `std.image`, parses JPEG SOF0..SOF2
+//! dimensions when no JPEG decoder is present, and labels SVG files cleanly.
+//! Caches a single decoded image mmap handle and releases it whenever selection changes.
+
+import std.arena
+import std.atomic
+import std.image
+import std.sys
+import fb
+import theme
+import vfs
+
+buf _iv_path[1024]
+
+# Formats: 0=none/err, 1=PNG, 2=BMP, 3=PPM, 4=PGM, 5=TGA, 6=JPEG(info), 7=SVG(text)
+var g_iv_handle, g_iv_w, g_iv_h, g_iv_fmt, g_iv_file_sz, g_iv_path_len, g_iv_fit_pct: i64
+var g_iv_last_dw, g_iv_last_dh, g_iv_has_alpha: i64
+
+@no_alloc
+fn iv_meta(k: i64) -> i64 {
+    if k == 0 { return g_iv_fmt }
+    if k == 1 { return g_iv_w }
+    if k == 2 { return g_iv_h }
+    if k == 3 { return g_iv_file_sz }
+    if k == 4 { return g_iv_fit_pct }
+    if k == 5 { return g_iv_last_dw }
+    if k == 6 { return g_iv_last_dh }
+    if k == 7 { return g_iv_handle }
+    return g_iv_has_alpha
+}
+
+@no_alloc
+fn iv_clear() -> i64 {
+    if g_iv_handle != 0 {
+        image.free_img(g_iv_handle)
+        g_iv_handle = 0
+    }
+    g_iv_w = 0
+    g_iv_h = 0
+    g_iv_fmt = 0
+    g_iv_file_sz = 0
+    g_iv_path_len = 0
+    g_iv_fit_pct = 0
+    g_iv_last_dw = 0
+    g_iv_last_dh = 0
+    g_iv_has_alpha = 0
+    return 0
+}
+
+@no_alloc
+fn _path_eq(ptr: i64, n: i64) -> i64 {
+    if n != g_iv_path_len or n <= 0 { return 0 }
+    psl = _iv_path[0..1024]
+    pp = sys.slice_ptr(psl)
+    for i in 0..n {
+        if arena.rd8(pp + i) != arena.rd8(ptr + i) { return 0 }
+    }
+    return 1
+}
+
+@no_alloc
+fn _ends_ci(ptr: i64, n: i64, ext: []u8) -> i64 {
+    if n < ext.len { return 0 }
+    off = n - ext.len
+    for i in 0..ext.len {
+        c = arena.rd8(ptr + off + i)
+        if c >= 65 and c <= 90 { c += 32 }
+        if c != ext[i] { return 0 }
+    }
+    return 1
+}
+
+@no_alloc
+fn _detect_fmt_magic(buf_ptr: i64, n: i64, path_ptr: i64, path_len: i64) -> i64 {
+    if n >= 8 and arena.rd8(buf_ptr) == 137 and arena.rd8(buf_ptr + 1) == 80 and arena.rd8(buf_ptr + 2) == 78 and arena.rd8(buf_ptr + 3) == 71 {
+        return 1
+    }
+    if n >= 2 and arena.rd8(buf_ptr) == 66 and arena.rd8(buf_ptr + 1) == 77 {
+        return 2
+    }
+    if n >= 2 and arena.rd8(buf_ptr) == 80 and (arena.rd8(buf_ptr + 1) == 51 or arena.rd8(buf_ptr + 1) == 54) {
+        return 3
+    }
+    if n >= 2 and arena.rd8(buf_ptr) == 80 and arena.rd8(buf_ptr + 1) == 53 {
+        return 4
+    }
+    if n >= 3 and arena.rd8(buf_ptr) == 255 and arena.rd8(buf_ptr + 1) == 216 and arena.rd8(buf_ptr + 2) == 255 {
+        return 6
+    }
+    if _ends_ci(path_ptr, path_len, ".svg") == 1 { return 7 }
+    if _ends_ci(path_ptr, path_len, ".tga") == 1 { return 5 }
+    if _ends_ci(path_ptr, path_len, ".png") == 1 { return 1 }
+    if _ends_ci(path_ptr, path_len, ".bmp") == 1 { return 2 }
+    if _ends_ci(path_ptr, path_len, ".ppm") == 1 { return 3 }
+    if _ends_ci(path_ptr, path_len, ".pgm") == 1 { return 4 }
+    if _ends_ci(path_ptr, path_len, ".jpg") == 1 or _ends_ci(path_ptr, path_len, ".jpeg") == 1 { return 6 }
+    return 0
+}
+
+@no_alloc
+fn _parse_jpeg_dims(ptr: i64, n: i64) -> i64 {
+    g_iv_w = 0
+    g_iv_h = 0
+    if n < 4 or arena.rd8(ptr) != 255 or arena.rd8(ptr + 1) != 216 { return 0 }
+    pos = 2
+    loop pos + 8 < n {
+        if arena.rd8(ptr + pos) != 255 {
+            pos += 1
+            continue
+        }
+        loop pos < n and arena.rd8(ptr + pos) == 255 { pos += 1 }
+        if pos >= n { return 0 }
+        mk = arena.rd8(ptr + pos)
+        pos += 1
+        if mk == 0 or mk == 217 or mk == 218 { return 0 }
+        if mk == 1 or (mk >= 208 and mk <= 215) { continue }
+        if pos + 2 > n { return 0 }
+        slen = (arena.rd8(ptr + pos) << 8) | arena.rd8(ptr + pos + 1)
+        if slen < 2 or pos + slen > n { return 0 }
+        if mk == 192 or mk == 193 or mk == 194 {
+            if slen >= 7 {
+                g_iv_h = (arena.rd8(ptr + pos + 3) << 8) | arena.rd8(ptr + pos + 4)
+                g_iv_w = (arena.rd8(ptr + pos + 5) << 8) | arena.rd8(ptr + pos + 6)
+                return 1
+            }
+            return 0
+        }
+        pos += slen
+    }
+    return 0
+}
+
+@no_alloc
+fn iv_load(path_ptr: i64, path_len: i64, file_sz: i64) -> i64 {
+    if path_len <= 0 or path_len >= 511 {
+        iv_clear()
+        return -1
+    }
+    if _path_eq(path_ptr, path_len) == 1 and g_iv_file_sz == file_sz {
+        return g_iv_fmt
+    }
+    iv_clear()
+    psl = _iv_path[0..1024]
+    pp = sys.slice_ptr(psl)
+    for i in 0..path_len { arena.wr8(pp + i, arena.rd8(path_ptr + i)) }
+    arena.wr8(pp + path_len, 0)
+    g_iv_path_len = path_len
+    g_iv_file_sz = file_sz
+
+    prev_ptr = vfs.v_prev_ptr()
+    prev_len = vfs.v_prev_meta(0)
+    fmt = _detect_fmt_magic(prev_ptr, prev_len, pp, path_len)
+    g_iv_fmt = fmt
+    if fmt == 6 {
+        _parse_jpeg_dims(prev_ptr, prev_len)
+        return fmt
+    }
+    if fmt == 7 {
+        return fmt
+    }
+    if fmt >= 1 and fmt <= 5 {
+        path_sl = _iv_path[0..path_len]
+        h = image.load(path_sl)
+        if h == 0 {
+            g_iv_fmt = -1
+            return -1
+        }
+        g_iv_handle = h
+        g_iv_w = image.width(h)
+        g_iv_h = image.height(h)
+        g_iv_has_alpha = 0
+        if fmt == 1 or fmt == 2 or fmt == 5 {
+            # Quick alpha probe (sample grid so large images stay instant)
+            pxp = image.pixels_ptr(h)
+            tot = g_iv_w * g_iv_h
+            step = 1
+            if tot > 65536 { step = 16 }
+            pi = 0
+            loop pi < tot {
+                if arena.rd8(pxp + pi * 4 + 3) < 255 {
+                    g_iv_has_alpha = 1
+                    break
+                }
+                pi += step
+            }
+        }
+        return fmt
+    }
+    return 0
+}
+
+@no_alloc
+fn _wr32_fb(base: i64, fw: i64, fh: i64, x: i64, y: i64, col: i64) {
+    if x < 0 or y < 0 or x >= fw or y >= fh { return }
+    addr = base + (y * fw + x) * 4
+    aligned = addr & -8
+    cur = atomic.load(aligned)
+    if (addr & 4) == 0 {
+        atomic.store(aligned, (cur & -4294967296) | (col & 4294967295))
+    } else {
+        atomic.store(aligned, (cur & 4294967295) | ((col & 4294967295) << 32))
+    }
+}
+
+@no_alloc
+fn _fmt_label(fmt: i64) -> []u8 {
+    if fmt == 1 { return "PNG" }
+    if fmt == 2 { return "BMP" }
+    if fmt == 3 { return "PPM" }
+    if fmt == 4 { return "PGM" }
+    if fmt == 5 { return "TGA" }
+    if fmt == 6 { return "JPEG" }
+    if fmt == 7 { return "SVG" }
+    return "IMG"
+}
+
+@no_alloc
+fn _draw_size_short(x: i64, y: i64, sz: i64, sc: i64) -> i64 {
+    if sz >= 1048576 {
+        tx = fb.fb_draw_i64(x, y, sz / 1048576, theme.c_text_dim(), sc)
+        return fb.fb_draw_str(tx, y, " MB", theme.c_text_dim(), sc)
+    }
+    if sz >= 1024 {
+        tx = fb.fb_draw_i64(x, y, sz / 1024, theme.c_text_dim(), sc)
+        return fb.fb_draw_str(tx, y, " KB", theme.c_text_dim(), sc)
+    }
+    tx = fb.fb_draw_i64(x, y, sz, theme.c_text_dim(), sc)
+    return fb.fb_draw_str(tx, y, " B", theme.c_text_dim(), sc)
+}
+
+@no_alloc
+fn iv_draw(x: i64, y: i64, w: i64, h: i64, sc: i64) {
+    pad = 12 * sc
+    lh = 19 * sc
+    fmt = g_iv_fmt
+    if fmt == 6 {
+        tx = fb.fb_draw_str(x + pad, y, "JPEG", theme.c_accent(), sc)
+        if g_iv_w > 0 and g_iv_h > 0 {
+            tx = fb.fb_draw_str(tx + 10 * sc, y, "", theme.c_text(), sc)
+            tx = fb.fb_draw_i64(tx, y, g_iv_w, theme.c_text(), sc)
+            tx = fb.fb_draw_str(tx, y, "x", theme.c_text_muted(), sc)
+            tx = fb.fb_draw_i64(tx, y, g_iv_h, theme.c_text(), sc)
+        }
+        _draw_size_short(tx + 12 * sc, y, g_iv_file_sz, sc)
+        fb.fb_draw_str(x + pad, y + lh + 6 * sc, "JPEG decoder is not built-in yet.", theme.c_warn(), sc)
+        fb.fb_draw_str(x + pad, y + lh * 2 + 8 * sc, "Native preview supports PNG, BMP, PPM, PGM, TGA.", theme.c_text_dim(), sc)
+        return
+    }
+    if fmt == 7 {
+        tx = fb.fb_draw_str(x + pad, y, "SVG (vector source)", theme.c_accent(), sc)
+        _draw_size_short(tx + 12 * sc, y, g_iv_file_sz, sc)
+        pp = vfs.v_prev_ptr()
+        plen = vfs.v_prev_meta(0)
+        cy = y + lh + 6 * sc
+        i = 0
+        ln = 1
+        loop i < plen and cy + lh < y + h - 8 * sc and ln <= 24 {
+            ls = i
+            loop i < plen and arena.rd8(pp + i) != 10 { i += 1 }
+            ll = i - ls
+            if ll > 0 and arena.rd8(pp + ls + ll - 1) == 13 { ll -= 1 }
+            fb.fb_draw_mem(x + pad, cy, pp + ls, ll, theme.c_text_dim(), sc)
+            cy += lh
+            ln += 1
+            if i < plen and arena.rd8(pp + i) == 10 { i += 1 }
+        }
+        return
+    }
+    if g_iv_handle == 0 or g_iv_w <= 0 or g_iv_h <= 0 {
+        fb.fb_draw_str(x + pad, y, "Unable to decode image file.", theme.c_err(), sc)
+        fb.fb_draw_str(x + pad, y + lh + 4 * sc, "Supported: PNG, BMP (24/32b), PPM/PGM, TGA (24/32b).", theme.c_text_dim(), sc)
+        return
+    }
+
+    # Reserve top metadata strip
+    meta_h = 22 * sc
+    avail_x = x + pad
+    avail_y = y + meta_h + 6 * sc
+    avail_w = w - pad * 2
+    avail_h = h - meta_h - 14 * sc
+    if avail_w < 16 or avail_h < 16 { return }
+
+    # Compute aspect-ratio preserving fit (upscale tiny icons up to 4x)
+    iw = g_iv_w
+    ih = g_iv_h
+    dw = avail_w
+    dh = (avail_w * ih) / iw
+    if dh > avail_h {
+        dh = avail_h
+        dw = (avail_h * iw) / ih
+    }
+    if iw * 4 < dw and ih * 4 < dh {
+        dw = iw * 4
+        dh = ih * 4
+    }
+    if dw < 1 { dw = 1 }
+    if dh < 1 { dh = 1 }
+    g_iv_last_dw = dw
+    g_iv_last_dh = dh
+    g_iv_fit_pct = (dw * 100) / iw
+
+    tx = fb.fb_draw_str(x + pad, y, _fmt_label(fmt), theme.c_accent(), sc)
+    tx = fb.fb_draw_i64(tx + 10 * sc, y, iw, theme.c_text(), sc)
+    tx = fb.fb_draw_str(tx, y, "x", theme.c_text_muted(), sc)
+    tx = fb.fb_draw_i64(tx, y, ih, theme.c_text(), sc)
+    tx = _draw_size_short(tx + 12 * sc, y, g_iv_file_sz, sc)
+    if g_iv_has_alpha == 1 {
+        tx = fb.fb_draw_str(tx + 10 * sc, y, "RGBA", theme.c_ok(), sc)
+    }
+    tx = fb.fb_draw_str(tx + 10 * sc, y, "fit ", theme.c_text_muted(), sc)
+    tx = fb.fb_draw_i64(tx, y, g_iv_fit_pct, theme.c_ring(), sc)
+    fb.fb_draw_str(tx, y, "%", theme.c_ring(), sc)
+
+    ox = avail_x + (avail_w - dw) / 2
+    oy = avail_y + (avail_h - dh) / 2
+    fb.fb_stroke_rect(ox - 1, oy - 1, dw + 2, dh + 2, theme.c_border())
+
+    base = fb.fb_ptr()
+    fw = fb.fb_w()
+    fh = fb.fb_h()
+    pxp = image.pixels_ptr(g_iv_handle)
+    tile = 8 * sc
+    if tile < 4 { tile = 4 }
+
+    for dy in 0..dh {
+        sy = (dy * ih) / dh
+        row_src = pxp + sy * iw * 4
+        py = oy + dy
+        cy_t = dy / tile
+        for dx in 0..dw {
+            sx = (dx * iw) / dw
+            sp = row_src + sx * 4
+            sr = arena.rd8(sp)
+            sg = arena.rd8(sp + 1)
+            sb = arena.rd8(sp + 2)
+            sa = arena.rd8(sp + 3)
+            if sa == 255 {
+                _wr32_fb(base, fw, fh, ox + dx, py, (sr << 16) | (sg << 8) | sb)
+            } else {
+                bg = 0x20252E
+                if (((dx / tile) + cy_t) & 1) == 1 { bg = 0x2B3240 }
+                if sa == 0 {
+                    _wr32_fb(base, fw, fh, ox + dx, py, bg)
+                } else {
+                    inv = 255 - sa
+                    br = (bg >> 16) & 255
+                    bg_g = (bg >> 8) & 255
+                    bb = bg & 255
+                    or_c = (sr * sa + br * inv + 127) / 255
+                    og_c = (sg * sa + bg_g * inv + 127) / 255
+                    ob_c = (sb * sa + bb * inv + 127) / 255
+                    _wr32_fb(base, fw, fh, ox + dx, py, (or_c << 16) | (og_c << 8) | ob_c)
+                }
+            }
+        }
+    }
+}
