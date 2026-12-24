@@ -8,6 +8,7 @@ import std.atomic
 import std.image
 import std.sys
 import fb
+import jpeg_dec
 import theme
 import vfs
 
@@ -154,6 +155,13 @@ fn iv_load(path_ptr: i64, path_len: i64, file_sz: i64) -> i64 {
     g_iv_fmt = fmt
     if fmt == 6 {
         _parse_jpeg_dims(prev_ptr, prev_len)
+        jh = jpeg_dec.jd_load_file(pp)
+        if jh != 0 {
+            g_iv_handle = jh
+            g_iv_w = image.width(jh)
+            g_iv_h = image.height(jh)
+            g_iv_has_alpha = 0
+        }
         return fmt
     }
     if fmt == 7 {
@@ -234,17 +242,21 @@ fn iv_draw(x: i64, y: i64, w: i64, h: i64, sc: i64) {
     pad = 12 * sc
     lh = 19 * sc
     fmt = g_iv_fmt
-    if fmt == 6 {
+    if fmt == 6 and g_iv_handle == 0 {
         tx = fb.fb_draw_str(x + pad, y, "JPEG", theme.c_accent(), sc)
         if g_iv_w > 0 and g_iv_h > 0 {
-            tx = fb.fb_draw_str(tx + 10 * sc, y, "", theme.c_text(), sc)
-            tx = fb.fb_draw_i64(tx, y, g_iv_w, theme.c_text(), sc)
+            tx = fb.fb_draw_i64(tx + 10 * sc, y, g_iv_w, theme.c_text(), sc)
             tx = fb.fb_draw_str(tx, y, "x", theme.c_text_muted(), sc)
             tx = fb.fb_draw_i64(tx, y, g_iv_h, theme.c_text(), sc)
         }
         _draw_size_short(tx + 12 * sc, y, g_iv_file_sz, sc)
-        fb.fb_draw_str(x + pad, y + lh + 6 * sc, "JPEG decoder is not built-in yet.", theme.c_warn(), sc)
-        fb.fb_draw_str(x + pad, y + lh * 2 + 8 * sc, "Native preview supports PNG, BMP, PPM, PGM, TGA.", theme.c_text_dim(), sc)
+        je = jpeg_dec.jd_last_err()
+        msg = "Unsupported or invalid JPEG stream."
+        if je == -20 { msg = "Progressive JPEG (SOF2) is not supported yet." }
+        if je == -21 { msg = "Unsupported JPEG frame type (arithmetic/lossless)." }
+        if je == -22 { msg = "Multi-scan / unsupported JPEG SOS layout." }
+        fb.fb_draw_str(x + pad, y + lh + 6 * sc, msg, theme.c_warn(), sc)
+        fb.fb_draw_str(x + pad, y + lh * 2 + 8 * sc, "Supported: Baseline/Sequential JPEG (SOF0/SOF1), PNG, BMP, PPM, PGM, TGA.", theme.c_text_dim(), sc)
         return
     }
     if fmt == 7 {

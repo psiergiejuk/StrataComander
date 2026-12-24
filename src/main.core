@@ -842,7 +842,7 @@ if self_test_img == 1 {
     dw_i = img_view.iv_meta(5)
     dh_i = img_view.iv_meta(6)
     img_view.iv_clear()
-    if knd_i == 10 and fmt_i >= 1 and fmt_i <= 6 and (fmt_i == 6 or (iw_i > 0 and ih_i > 0 and dw_i > 0 and dh_i > 0)) {
+    if knd_i == 10 and fmt_i >= 1 and fmt_i <= 6 and iw_i > 0 and ih_i > 0 and dw_i > 0 and dh_i > 0 {
         print("self-test-img: PASS")
         print(fmt_i)
         print(iw_i)
