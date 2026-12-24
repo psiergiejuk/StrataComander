@@ -41,7 +41,7 @@ buf _v_prev[131072]
 buf _v_prev_path[1024]
 
 var g_prev_len, g_prev_kind, g_prev_file_sz, g_prev_valid_json, g_prev_ring_slots, g_prev_ring_seq: i64
-var g_prev_scroll, g_prev_hscroll, g_prev_lines: i64
+var g_prev_scroll, g_prev_hscroll, g_prev_lines, g_prev_path_len: i64
 
 @no_alloc
 fn _v_pptr(p: i64) -> i64 {
@@ -61,6 +61,7 @@ fn _v_nbase(p: i64) -> i64 {
 @no_alloc fn v_prev_ptr() -> i64 = _v_prev.ptr
 
 @no_alloc fn v_prev_path_ptr() -> i64 = _v_prev_path.ptr
+@no_alloc fn v_prev_path_len() -> i64 = g_prev_path_len
 
 @no_alloc fn v_copy_child_path(p: i64, cur: i64, dst_ptr: i64, max_n: i64) -> i64 {
     if cur < 0 or cur >= pst.count[p] { return 0 }
@@ -196,7 +197,7 @@ fn _classify_name(ptr: i64, n: i64, mode: i64) -> i64 {
     if _ends_ext(ptr, n, ".ring") == 1 { return 5 }
     if _ends_ext(ptr, n, ".dev") == 1 { return 9 }
     if _ends_ext(ptr, n, ".toml") == 1 { return 6 }
-    if _ends_ext(ptr, n, ".png") == 1 or _ends_ext(ptr, n, ".jpg") == 1 or _ends_ext(ptr, n, ".jpeg") == 1 or _ends_ext(ptr, n, ".ppm") == 1 or _ends_ext(ptr, n, ".svg") == 1 { return 10 }
+    if _ends_ext(ptr, n, ".png") == 1 or _ends_ext(ptr, n, ".bmp") == 1 or _ends_ext(ptr, n, ".tga") == 1 or _ends_ext(ptr, n, ".pgm") == 1 or _ends_ext(ptr, n, ".pbm") == 1 or _ends_ext(ptr, n, ".jpg") == 1 or _ends_ext(ptr, n, ".jpeg") == 1 or _ends_ext(ptr, n, ".ppm") == 1 or _ends_ext(ptr, n, ".svg") == 1 { return 10 }
     if _ends_ext(ptr, n, ".py") == 1 or _ends_ext(ptr, n, ".sh") == 1 { return 11 }
     if _ends_ext(ptr, n, ".md") == 1 or _ends_ext(ptr, n, ".txt") == 1 or _ends_ext(ptr, n, ".yml") == 1 or _ends_ext(ptr, n, ".yaml") == 1 { return 7 }
     if (mode & 64) != 0 { return 8 }
@@ -581,6 +582,7 @@ fn v_load_preview(p: i64) -> i64 {
     g_prev_scroll = 0
     g_prev_hscroll = 0
     g_prev_lines = 0
+    g_prev_path_len = 0
     cur = pst.cursor[p]
     if cur < 0 or cur >= pst.count[p] { return 0 }
     idx = p * 1024 + cur
@@ -596,13 +598,20 @@ fn v_load_preview(p: i64) -> i64 {
     ppp = sys.slice_ptr(ppsl)
     for i in 0..fl { arena.wr8(ppp + i, arena.rd8(fp + i)) }
     arena.wr8(ppp + fl, 0)
+    g_prev_path_len = fl
     fd = sys.open(ppp, 0, 0)
     if fd < 0 { return 0 }
     nr = sys.read(fd, v_prev_ptr(), 131072)
     sys.close(fd)
     if nr < 0 { nr = 0 }
     g_prev_len = nr
-    if nr >= 4 and arena.rd8(v_prev_ptr()) == 127 and arena.rd8(v_prev_ptr() + 1) == 69 and arena.rd8(v_prev_ptr() + 2) == 76 and arena.rd8(v_prev_ptr() + 3) == 70 {
+    if nr >= 8 and arena.rd8(v_prev_ptr()) == 137 and arena.rd8(v_prev_ptr() + 1) == 80 and arena.rd8(v_prev_ptr() + 2) == 78 and arena.rd8(v_prev_ptr() + 3) == 71 {
+        g_prev_kind = 10
+    } else if nr >= 2 and arena.rd8(v_prev_ptr()) == 66 and arena.rd8(v_prev_ptr() + 1) == 77 {
+        g_prev_kind = 10
+    } else if nr >= 3 and arena.rd8(v_prev_ptr()) == 255 and arena.rd8(v_prev_ptr() + 1) == 216 and arena.rd8(v_prev_ptr() + 2) == 255 {
+        g_prev_kind = 10
+    } else if nr >= 4 and arena.rd8(v_prev_ptr()) == 127 and arena.rd8(v_prev_ptr() + 1) == 69 and arena.rd8(v_prev_ptr() + 2) == 76 and arena.rd8(v_prev_ptr() + 3) == 70 {
         g_prev_kind = 8
     }
     if nr >= 64 and atomic.load(v_prev_ptr()) == 3550894020640265299 {
