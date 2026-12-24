@@ -1,11 +1,12 @@
 //! Zero-libc image preview renderer for StrataComander Quick-View (`kind == 10`).
-//! Decodes PNG, BMP, PPM, PGM, and TGA natively via `std.image`, parses JPEG SOF0..SOF2
-//! dimensions when no JPEG decoder is present, and labels SVG files cleanly.
+//! Decodes JPEG (Baseline/Sequential SOF0/SOF1), PNG, BMP, PPM, PGM, and TGA natively via
+//! `std.image` + `std.jpeg`, parses progressive JPEG (SOF2) dimensions cleanly, and labels SVG files.
 //! Caches a single decoded image mmap handle and releases it whenever selection changes.
 
 import std.arena
 import std.atomic
 import std.image
+import std.jpeg
 import std.sys
 import fb
 import theme
@@ -152,19 +153,14 @@ fn iv_load(path_ptr: i64, path_len: i64, file_sz: i64) -> i64 {
     prev_len = vfs.v_prev_meta(0)
     fmt = _detect_fmt_magic(prev_ptr, prev_len, pp, path_len)
     g_iv_fmt = fmt
-    if fmt == 6 {
-        _parse_jpeg_dims(prev_ptr, prev_len)
-        return fmt
-    }
-    if fmt == 7 {
-        return fmt
-    }
-    if fmt >= 1 and fmt <= 5 {
+    if fmt == 7 { return fmt }
+    if fmt >= 1 and fmt <= 6 {
         path_sl = _iv_path[0..path_len]
+        if fmt == 6 { _parse_jpeg_dims(prev_ptr, prev_len) }
         h = image.load(path_sl)
         if h == 0 {
-            g_iv_fmt = -1
-            return -1
+            if fmt != 6 { g_iv_fmt = -1; return -1 }
+            return fmt
         }
         g_iv_handle = h
         g_iv_w = image.width(h)
@@ -234,7 +230,7 @@ fn iv_draw(x: i64, y: i64, w: i64, h: i64, sc: i64) {
     pad = 12 * sc
     lh = 19 * sc
     fmt = g_iv_fmt
-    if fmt == 6 {
+    if fmt == 6 and g_iv_handle == 0 {
         tx = fb.fb_draw_str(x + pad, y, "JPEG", theme.c_accent(), sc)
         if g_iv_w > 0 and g_iv_h > 0 {
             tx = fb.fb_draw_str(tx + 10 * sc, y, "", theme.c_text(), sc)
@@ -243,8 +239,12 @@ fn iv_draw(x: i64, y: i64, w: i64, h: i64, sc: i64) {
             tx = fb.fb_draw_i64(tx, y, g_iv_h, theme.c_text(), sc)
         }
         _draw_size_short(tx + 12 * sc, y, g_iv_file_sz, sc)
-        fb.fb_draw_str(x + pad, y + lh + 6 * sc, "JPEG decoder is not built-in yet.", theme.c_warn(), sc)
-        fb.fb_draw_str(x + pad, y + lh * 2 + 8 * sc, "Native preview supports PNG, BMP, PPM, PGM, TGA.", theme.c_text_dim(), sc)
+        je = jpeg.last_err()
+        msg = "Unsupported or invalid JPEG stream."
+        if je == -20 { msg = "Progressive JPEG (SOF2) is not supported yet." }
+        if je == -21 { msg = "Unsupported JPEG frame type (arithmetic/lossless)." }
+        fb.fb_draw_str(x + pad, y + lh + 6 * sc, msg, theme.c_warn(), sc)
+        fb.fb_draw_str(x + pad, y + lh * 2 + 8 * sc, "Native preview supports Baseline/Sequential JPEG, PNG, BMP, PPM, PGM, TGA.", theme.c_text_dim(), sc)
         return
     }
     if fmt == 7 {
