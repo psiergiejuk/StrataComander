@@ -1,12 +1,13 @@
 //! Zero-libc image preview renderer for StrataComander Quick-View (`kind == 10`).
-//! Decodes PNG, BMP, PPM, PGM, and TGA natively via `std.image`, parses JPEG SOF0..SOF2
-//! dimensions when no JPEG decoder is present, and labels SVG files cleanly.
+//! Decodes PNG, JPEG, GIF, BMP, PPM, PGM, and TGA natively via `std.image`, parses JPEG SOF0..SOF2
+//! dimensions when decoding fails (e.g. Progressive SOF2), and labels SVG files cleanly.
 //! Caches a single decoded image mmap handle and releases it whenever selection changes.
 
 import std.arena
 import std.atomic
 import std.image
 import std.jpeg
+import std.gif
 import std.sys
 import fb
 import theme
@@ -14,9 +15,9 @@ import vfs
 
 buf _iv_path[1024]
 
-# Formats: 0=none/err, 1=PNG, 2=BMP, 3=PPM, 4=PGM, 5=TGA, 6=JPEG(info), 7=SVG(text)
+# Formats: 0=none/err, 1=PNG, 2=BMP, 3=PPM, 4=PGM, 5=TGA, 6=JPEG, 7=SVG(text), 8=GIF
 var g_iv_handle, g_iv_w, g_iv_h, g_iv_fmt, g_iv_file_sz, g_iv_path_len, g_iv_fit_pct: i64
-var g_iv_last_dw, g_iv_last_dh, g_iv_has_alpha: i64
+var g_iv_last_dw, g_iv_last_dh, g_iv_has_alpha, g_iv_frames: i64
 
 @no_alloc
 fn iv_meta(k: i64) -> i64 {
@@ -46,6 +47,7 @@ fn iv_clear() -> i64 {
     g_iv_last_dw = 0
     g_iv_last_dh = 0
     g_iv_has_alpha = 0
+    g_iv_frames = 0
     return 0
 }
 
@@ -89,7 +91,11 @@ fn _detect_fmt_magic(buf_ptr: i64, n: i64, path_ptr: i64, path_len: i64) -> i64 
     if n >= 3 and arena.rd8(buf_ptr) == 255 and arena.rd8(buf_ptr + 1) == 216 and arena.rd8(buf_ptr + 2) == 255 {
         return 6
     }
+    if n >= 6 and arena.rd8(buf_ptr) == 71 and arena.rd8(buf_ptr + 1) == 73 and arena.rd8(buf_ptr + 2) == 70 and arena.rd8(buf_ptr + 3) == 56 and (arena.rd8(buf_ptr + 4) == 55 or arena.rd8(buf_ptr + 4) == 57) and arena.rd8(buf_ptr + 5) == 97 {
+        return 8
+    }
     if _ends_ci(path_ptr, path_len, ".svg") == 1 { return 7 }
+    if _ends_ci(path_ptr, path_len, ".gif") == 1 { return 8 }
     if _ends_ci(path_ptr, path_len, ".tga") == 1 { return 5 }
     if _ends_ci(path_ptr, path_len, ".png") == 1 { return 1 }
     if _ends_ci(path_ptr, path_len, ".bmp") == 1 { return 2 }
@@ -154,7 +160,7 @@ fn iv_load(path_ptr: i64, path_len: i64, file_sz: i64) -> i64 {
     fmt = _detect_fmt_magic(prev_ptr, prev_len, pp, path_len)
     g_iv_fmt = fmt
     if fmt == 7 { return fmt }
-    if fmt >= 1 and fmt <= 6 {
+    if (fmt >= 1 and fmt <= 6) or fmt == 8 {
         path_sl = _iv_path[0..path_len]
         if fmt == 6 { _parse_jpeg_dims(prev_ptr, prev_len) }
         h = image.load(path_sl)
@@ -166,7 +172,9 @@ fn iv_load(path_ptr: i64, path_len: i64, file_sz: i64) -> i64 {
         g_iv_w = image.width(h)
         g_iv_h = image.height(h)
         g_iv_has_alpha = 0
-        if fmt == 1 or fmt == 2 or fmt == 5 {
+        g_iv_frames = 0
+        if fmt == 8 { g_iv_frames = gif.last_frames() }
+        if fmt == 1 or fmt == 2 or fmt == 5 or fmt == 8 {
             # Quick alpha probe (sample grid so large images stay instant)
             pxp = image.pixels_ptr(h)
             tot = g_iv_w * g_iv_h
@@ -208,6 +216,7 @@ fn _fmt_label(fmt: i64) -> []u8 {
     if fmt == 5 { return "TGA" }
     if fmt == 6 { return "JPEG" }
     if fmt == 7 { return "SVG" }
+    if fmt == 8 { return "GIF" }
     return "IMG"
 }
 
@@ -304,6 +313,11 @@ fn iv_draw(x: i64, y: i64, w: i64, h: i64, sc: i64) {
     tx = fb.fb_draw_i64(tx + 10 * sc, y, iw, theme.c_text(), sc)
     tx = fb.fb_draw_str(tx, y, "x", theme.c_text_muted(), sc)
     tx = fb.fb_draw_i64(tx, y, ih, theme.c_text(), sc)
+    if fmt == 8 and g_iv_frames > 1 {
+        tx = fb.fb_draw_str(tx + 8 * sc, y, "(", theme.c_text_dim(), sc)
+        tx = fb.fb_draw_i64(tx, y, g_iv_frames, theme.c_text_dim(), sc)
+        tx = fb.fb_draw_str(tx, y, "f)", theme.c_text_dim(), sc)
+    }
     tx = _draw_size_short(tx + 12 * sc, y, g_iv_file_sz, sc)
     if g_iv_has_alpha == 1 {
         tx = fb.fb_draw_str(tx + 10 * sc, y, "RGBA", theme.c_ok(), sc)

@@ -197,7 +197,7 @@ fn _classify_name(ptr: i64, n: i64, mode: i64) -> i64 {
     if _ends_ext(ptr, n, ".ring") == 1 { return 5 }
     if _ends_ext(ptr, n, ".dev") == 1 { return 9 }
     if _ends_ext(ptr, n, ".toml") == 1 { return 6 }
-    if _ends_ext(ptr, n, ".png") == 1 or _ends_ext(ptr, n, ".bmp") == 1 or _ends_ext(ptr, n, ".tga") == 1 or _ends_ext(ptr, n, ".pgm") == 1 or _ends_ext(ptr, n, ".pbm") == 1 or _ends_ext(ptr, n, ".jpg") == 1 or _ends_ext(ptr, n, ".jpeg") == 1 or _ends_ext(ptr, n, ".ppm") == 1 or _ends_ext(ptr, n, ".svg") == 1 { return 10 }
+    if _ends_ext(ptr, n, ".png") == 1 or _ends_ext(ptr, n, ".bmp") == 1 or _ends_ext(ptr, n, ".tga") == 1 or _ends_ext(ptr, n, ".pgm") == 1 or _ends_ext(ptr, n, ".pbm") == 1 or _ends_ext(ptr, n, ".jpg") == 1 or _ends_ext(ptr, n, ".jpeg") == 1 or _ends_ext(ptr, n, ".gif") == 1 or _ends_ext(ptr, n, ".ppm") == 1 or _ends_ext(ptr, n, ".svg") == 1 { return 10 }
     if _ends_ext(ptr, n, ".py") == 1 or _ends_ext(ptr, n, ".sh") == 1 { return 11 }
     if _ends_ext(ptr, n, ".md") == 1 or _ends_ext(ptr, n, ".txt") == 1 or _ends_ext(ptr, n, ".yml") == 1 or _ends_ext(ptr, n, ".yaml") == 1 { return 7 }
     if (mode & 64) != 0 { return 8 }
