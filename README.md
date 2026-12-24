@@ -48,11 +48,13 @@ When `WAYLAND_DISPLAY` is not set, render headlessly to PPM or run built-in test
 
 ### Everyday Controls
 
-- **Quick-View / Preview (`F3`, `Ctrl+Q`, `Shift+Enter`, or `View`):** automatically focuses text/code/hex previews so `Up`/`Down`/`PgUp`/`PgDn`/`Home`/`End`/`Left`/`Right` and the mouse wheel scroll the file; press `Tab` to return focus to the file panel, `Esc`/`F3` to close.
+- **Quick-View / Image Preview (`Alt+F3`, `F3`, `Ctrl+Q`, or `View`):** opens the preview in the opposite pane (replacing the old `Shift+Enter` toggle). Text/code/hex previews auto-focus so `Up`/`Down`/`PgUp`/`PgDn`/`Home`/`End`/`Left`/`Right` and the mouse wheel scroll the file; press `Tab` to return focus to the file panel, `Esc`/`Alt+F3`/`F3` to close.
+  - **Native Image Preview** (zero-libc via `std.image`): renders **PNG**, **BMP** (24/32-bit), **PPM**, **PGM**, and **TGA** (24/32-bit) scaled with preserved aspect ratio, alpha checkerboard for transparency, and format/dimension/fit metadata. **JPEG** displays parsed `SOF0`–`SOF2` dimensions (decoder not built-in yet) and **SVG** previews source lines. `Up`/`Down` stay in the file panel so you can step through images directly.
+- **Editor in Opposite Pane (`Alt+F4`) / Fullscreen (`F4`):** `Alt+F4` opens the built-in editor in the opposite pane (mirroring `Alt+F3` Quick-View); `F4` opens it fullscreen; `Alt+F3` switches directly from the editor back to Quick-View; `Esc` closes. *(Note: some Wayland/X11 window managers intercept `Alt+F4` to close the window unless rebound in WM settings.)*
 - **MC-style Command Line:** always visible directly under the panels — start typing any shell command (or `cd <path>`, `clear`, `exit`) and press `Enter` (clicking `[cd]` in a panel prefills `cd `). Output appears in the console drawer below (`Ctrl+O` toggles it).
 - **`F5 Copy`:** copies both regular files and **directories recursively** (preserves executable bits, skips symlinks safely, refuses `".."`, same-path, and copying a directory into itself).
 
-Other flags implemented in `src/main.core`: `--scale`, `--select`, `--run-action`, `--edit`, `--tools`, `--goto`, `--qv-scroll`, `--self-test-proc`, `--proc-start`, `--proc-prev`, `--proc-attach`, `--proc-act`, `--proc-prod`, `--hover`, `--inspector`, `--no-inspector`.
+Other flags implemented in `src/main.core`: `--scale`, `--select`, `--run-action`, `--edit`, `--edit-side`, `--tools`, `--goto`, `--qv-scroll`, `--self-test-img`, `--self-test-proc`, `--proc-start`, `--proc-prev`, `--proc-attach`, `--proc-act`, `--proc-prod`, `--hover`, `--inspector`, `--no-inspector`.
 
 ## Historical Notes
 

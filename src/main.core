@@ -12,6 +12,7 @@ import std.time
 import std.wayland
 import editor
 import fb
+import img_view
 import ops
 import theme
 import vfs
@@ -120,9 +121,37 @@ fn _run_wayland_loop(w: i64, h: i64) -> i64 {
                     }
                 }
             } else if mode == 1 {
+                alt_e = wayland.alt_down()
                 if kc == 1 {
                     ui_shell.ui_set_mode(0)
+                    ui_shell.ui_set_editor_side(0)
                     vfs.v_load_preview(p)
+                    dirty = 1
+                } else if kc == 62 and alt_e == 1 {
+                    if ui_shell.ui_editor_side() == 1 {
+                        ui_shell.ui_set_mode(0)
+                        ui_shell.ui_set_editor_side(0)
+                        vfs.v_load_preview(p)
+                    } else {
+                        ui_shell.ui_set_editor_side(1)
+                    }
+                    dirty = 1
+                } else if kc == 61 {
+                    ui_shell.ui_set_mode(0)
+                    ui_shell.ui_set_editor_side(0)
+                    if ui_shell.ui_get_state(1) == 0 {
+                        ui_shell.ui_toggle_inspector()
+                    } else {
+                        vfs.v_load_preview(p)
+                    }
+                    dirty = 1
+                } else if kc == 62 and alt_e == 0 {
+                    if ui_shell.ui_editor_side() == 1 {
+                        ui_shell.ui_set_editor_side(0)
+                    } else {
+                        ui_shell.ui_set_mode(0)
+                        vfs.v_load_preview(p)
+                    }
                     dirty = 1
                 } else if kc == 103 {
                     editor.ed_move_up()
@@ -173,6 +202,7 @@ fn _run_wayland_loop(w: i64, h: i64) -> i64 {
                 cmdl = ui_shell.ui_cmd_len()
                 cmdf = ui_shell.ui_cmd_focus()
                 ctrl = wayland.ctrl_down()
+                alt = wayland.alt_down()
                 if kc == 1 and pal == 1 {
                     ui_shell.ui_set_state(p, ins, 0)
                     dirty = 1
@@ -190,10 +220,13 @@ fn _run_wayland_loop(w: i64, h: i64) -> i64 {
                     ui_shell.ui_set_console(1 - con_on)
                     dirty = 1
                 } else if kc == 61 {
+                    # F3 / Alt+F3: Quick-View / Image Preview in opposite pane
                     ui_shell.ui_toggle_inspector()
                     dirty = 1
                 } else if kc == 62 {
+                    # Alt+F4: Editor in opposite pane; F4: Fullscreen editor
                     if editor.ed_open_selected(p) >= 0 {
+                        ui_shell.ui_set_editor_side(if alt == 1 { 1 } else { 0 })
                         ui_shell.ui_set_mode(1)
                         dirty = 1
                     }
@@ -304,9 +337,6 @@ fn _run_wayland_loop(w: i64, h: i64) -> i64 {
                             sr = ui_shell.ui_cmd_submit()
                             if sr == 2 { wayland.request_close() }
                             dirty = 1
-                        } else if wayland.last_key_shift() == 1 {
-                            ui_shell.ui_toggle_inspector()
-                            dirty = 1
                         } else {
                             vfs.v_enter_cursor(p)
                             vfs.v_load_preview(p)
@@ -386,6 +416,7 @@ sel_idx = -1
 show_ins = -1
 show_pal = 0
 open_edit = 0
+open_edit_side = 0
 open_tools = 0
 open_goto = 0
 run_act_idx = -1
@@ -393,6 +424,7 @@ self_test_ops = 0
 self_test_mouse = 0
 self_test_proc = 0
 self_test_r44 = 0
+self_test_img = 0
 qv_scroll_arg = -1
 proc_start_idx = -1
 proc_prev_idx = -1
@@ -438,6 +470,8 @@ loop ai < ac {
         show_pal = 1
     } else if _eq_arg(a, "--edit") == 1 {
         open_edit = 1
+    } else if _eq_arg(a, "--edit-side") == 1 {
+        open_edit_side = 1
     } else if _eq_arg(a, "--tools") == 1 {
         open_tools = 1
     } else if _eq_arg(a, "--goto") == 1 {
@@ -450,6 +484,8 @@ loop ai < ac {
         self_test_proc = 1
     } else if _eq_arg(a, "--self-test-r44") == 1 {
         self_test_r44 = 1
+    } else if _eq_arg(a, "--self-test-img") == 1 {
+        self_test_img = 1
     } else if _eq_arg(a, "--qv-scroll") == 1 and ai + 1 < ac {
         ai += 1
         qs = os.argv(ai)
@@ -646,6 +682,13 @@ if self_test_proc == 1 {
 
 if open_edit == 1 {
     if editor.ed_open_selected(0) >= 0 {
+        ui_shell.ui_set_editor_side(0)
+        ui_shell.ui_set_mode(1)
+    }
+}
+if open_edit_side == 1 {
+    if editor.ed_open_selected(0) >= 0 {
+        ui_shell.ui_set_editor_side(1)
         ui_shell.ui_set_mode(1)
     }
 }
@@ -697,9 +740,9 @@ if self_test_mouse == 1 {
     ui_shell.ui_handle_click(40, 400, 3600)
     ok_pal_close = 0
     if ui_shell.ui_get_state(2) == 0 { ok_pal_close = 1 }
-    # 6. Click F10 Quit in bottom bar (7 pills of ~76-84px + gaps before F10) -> returns 2
+    # 6. Click F10 Quit in bottom bar ("Alt+F3 View" + "Alt+F4 Edit" shift F10 right by ~64px) -> returns 2
     ui_shell.render_frame()
-    qres = ui_shell.ui_handle_click(625, fb.fb_h() - 17, 4000)
+    qres = ui_shell.ui_handle_click(689, fb.fb_h() - 17, 4000)
     if hits0 > 20 and ok_pane == 1 and ok_dbl == 1 and ok_ed_close == 1 and ok_insp == 1 and ok_insp_close == 1 and ok_pal_open == 1 and ok_pal_close == 1 and qres == 2 {
         print("self-test-mouse: PASS (pane + dblclick-edit + close + quickview-opposite-pane + qv-close + palette + quit)")
         exit(0)
@@ -786,6 +829,31 @@ if self_test_r44 == 1 {
     print(ok_dir_cp)
     print(ok_dir_dot)
     print(ok_dir_self)
+    exit(1)
+}
+
+if self_test_img == 1 {
+    ui_shell.ui_set_state(0, 1, 0)
+    ui_shell.render_frame()
+    knd_i = vfs.v_prev_meta(1)
+    fmt_i = img_view.iv_meta(0)
+    iw_i = img_view.iv_meta(1)
+    ih_i = img_view.iv_meta(2)
+    dw_i = img_view.iv_meta(5)
+    dh_i = img_view.iv_meta(6)
+    img_view.iv_clear()
+    if knd_i == 10 and fmt_i >= 1 and fmt_i <= 6 and (fmt_i == 6 or (iw_i > 0 and ih_i > 0 and dw_i > 0 and dh_i > 0)) {
+        print("self-test-img: PASS")
+        print(fmt_i)
+        print(iw_i)
+        print(ih_i)
+        exit(0)
+    }
+    print("self-test-img: FAIL")
+    print(knd_i)
+    print(fmt_i)
+    print(iw_i)
+    print(ih_i)
     exit(1)
 }
 

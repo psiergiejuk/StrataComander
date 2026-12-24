@@ -9,13 +9,14 @@ import std.sys
 import editor
 import fb
 import icons
+import img_view
 import ops
 import theme
 import vfs
 
 buf _ui_hex[16]
 buf _ui_hits[12288]
-var g_ui_hex_init, g_active_pane, g_show_inspector, g_show_palette, g_view_mode, g_show_console: i64
+var g_ui_hex_init, g_active_pane, g_show_inspector, g_show_palette, g_view_mode, g_show_console, g_editor_side: i64
 var g_qv_focus, g_qv_vis_rows, g_qv_x0, g_qv_y0, g_qv_x1, g_qv_y1: i64
 buf _cmd_buf[512]
 buf _cmd_hist[4096]
@@ -409,7 +410,7 @@ fn ui_toggle_inspector() -> i64 {
         vfs.v_load_preview(g_active_pane)
         g_show_inspector = 1
         knd = vfs.v_prev_meta(1)
-        if knd != 1 and knd != 5 and knd != 9 {
+        if knd != 1 and knd != 5 and knd != 9 and knd != 10 {
             g_qv_focus = 1
             g_cmd_focus = 0
         } else {
@@ -417,6 +418,13 @@ fn ui_toggle_inspector() -> i64 {
         }
     }
     return g_show_inspector
+}
+
+@no_alloc fn ui_editor_side() -> i64 = g_editor_side
+@no_alloc
+fn ui_set_editor_side(side: i64) -> i64 {
+    g_editor_side = side
+    return side
 }
 
 var g_hit_cnt, g_hover_x, g_hover_y, g_last_clk_ms, g_last_clk_pane, g_last_clk_idx: i64
@@ -861,15 +869,16 @@ fn _draw_inspector(x: i64, y: i64, w: i64, h: i64, sc: i64) {
         fb.fb_fill_rect(x + 1, y + 1, w - 2, 2 * sc, theme.c_accent())
     }
     hty = y + (hdr_h - 16 * sc) / 2
-    hdr_lbl = "QUICK-VIEW  [click:scroll | Tab:files]"
+    hdr_lbl = "QUICK-VIEW [Alt+F3]  click:scroll Tab:files"
     if g_qv_focus == 1 { hdr_lbl = "QUICK-VIEW [SCROLL]  Tab:files Esc:close" }
+    if vfs.v_prev_meta(1) == 10 { hdr_lbl = "IMAGE PREVIEW [Alt+F3]  Up/Down:next Esc:close" }
     fb.fb_draw_str(x + pad, hty, hdr_lbl, theme.c_accent(), sc)
     tot_l = vfs.v_prev_meta(6)
     cur_sc = vfs.v_prev_meta(7)
     if vfs.v_prev_meta(1) == 8 {
         tot_l = (vfs.v_prev_meta(0) + 11) / 12
     }
-    if tot_l > 0 and w > 430 * sc {
+    if tot_l > 0 and w > 430 * sc and vfs.v_prev_meta(1) != 10 {
         lx_pos = x + w - 126 * sc
         lx_p = fb.fb_draw_str(lx_pos, hty, "L", theme.c_text_muted(), sc)
         lx_p = fb.fb_draw_i64(lx_p, hty, cur_sc + 1, theme.c_text(), sc)
@@ -908,11 +917,19 @@ fn _draw_inspector(x: i64, y: i64, w: i64, h: i64, sc: i64) {
         if knd == 9 { fb.fb_draw_str(x + w - 82 * sc, sty, "STR_DEV1", theme.c_accent(), sc) }
         if knd == 8 { fb.fb_draw_str(x + w - 82 * sc, sty, "HEX/BIN", theme.c_bin(), sc) }
         if knd == 3 { fb.fb_draw_str(x + w - 74 * sc, sty, "STRATA", theme.c_core(), sc) }
+        if knd == 10 { fb.fb_draw_str(x + w - 74 * sc, sty, "IMAGE", theme.c_ok(), sc) }
     }
     fb.fb_hline(x + 1, sy + sub_h, w - 2, theme.c_border())
 
     cy = sy + sub_h + 8 * sc
     lh = 19 * sc
+    if knd == 10 {
+        _ = img_view.iv_load(vfs.v_prev_path_ptr(), vfs.v_prev_path_len(), vfs.v_prev_meta(2))
+        img_view.iv_draw(x, cy, w, y + h - cy, sc)
+        fb.fb_clip_reset()
+        return
+    }
+    img_view.iv_clear()
     if knd == 1 {
         fb.fb_draw_str(x + pad, cy, "Directory selected.", theme.c_dir(), sc)
         fb.fb_draw_str(x + pad, cy + lh, "Press Enter to open.", theme.c_text_dim(), sc)
@@ -1164,10 +1181,10 @@ fn _draw_palette_overlay(fw: i64, fh: i64, sc: i64) {
         if i == 2 { key = "B" }
         if i == 3 { lbl = "Strata: X-Ray binary & AVX2 report" }
         if i == 3 { key = "X" }
-        if i == 4 { lbl = "Inspector: Toggle Quick-View (Ctrl+Q)" }
-        if i == 4 { key = "^Q" }
-        if i == 5 { lbl = "Editor: Open JSON formatter / validator (F4)" }
-        if i == 5 { key = "F4" }
+        if i == 4 { lbl = "Inspector: Quick-View in opposite pane (Alt+F3)" }
+        if i == 4 { key = "AF3" }
+        if i == 5 { lbl = "Editor: Side pane (Alt+F4) / Fullscreen (F4)" }
+        if i == 5 { key = "AF4" }
         if i == 6 { lbl = "Log: Tail /dev/shm/stc.ring live" }
         if i == 6 { key = "LG" }
         fb.fb_draw_str(px + pad, ry + (rh - 16 * sc) / 2, lbl, theme.c_text(), sc)
@@ -1328,11 +1345,15 @@ fn _draw_editor_view(x: i64, y: i64, w: i64, h: i64, sc: i64) {
     hdr_h = 30 * sc
     stat_h = 26 * sc
     fb.fb_fill_rect(x + 1, y + 1, w - 2, hdr_h, theme.c_tab_active())
-    tx = fb.fb_draw_str(x + pad, y + (hdr_h - 16 * sc) / 2, "EDITOR [F4]  ", theme.c_accent(), sc)
+    ed_hdr = "EDITOR [F4]  "
+    if g_editor_side == 1 { ed_hdr = "EDITOR [Alt+F4]  " }
+    tx = fb.fb_draw_str(x + pad, y + (hdr_h - 16 * sc) / 2, ed_hdr, theme.c_accent(), sc)
+    fb.fb_clip_set(tx, y + 1, x + w - 116 * sc - tx, hdr_h)
     tx = fb.fb_draw_mem(tx, y + (hdr_h - 16 * sc) / 2, editor.ed_path_ptr(), editor.ed_meta(6), theme.c_text(), sc)
     if editor.ed_meta(4) == 1 {
         fb.fb_draw_str(tx + 12 * sc, y + (hdr_h - 16 * sc) / 2, "[MODIFIED]", theme.c_warn(), sc)
     }
+    fb.fb_clip_set(x + 1, y + 1, w - 2, h - 2)
     knd = editor.ed_meta(3)
     if knd == 4 {
         if editor.ed_meta(5) == 1 {
@@ -1573,10 +1594,10 @@ fn render_frame() -> i64 {
         rw = res_lbl.len * 8 * sc + 20 * sc
         _draw_pill(rx - rw, 9 * sc, 28 * sc, res_lbl, theme.c_key_bg(), theme.c_ring(), theme.c_border(), sc)
         rx -= rw + 8 * sc
-        iw = 112 * sc
+        iw = 122 * sc
         ibg = theme.c_key_bg()
         if g_show_inspector == 1 { ibg = theme.c_accent_bg() }
-        _draw_pill_hit(rx - iw, 9 * sc, 28 * sc, "Ctrl+Q View", ibg, theme.c_text(), theme.c_border(), sc, 9, 0)
+        _draw_pill_hit(rx - iw, 9 * sc, 28 * sc, "Alt+F3 View", ibg, theme.c_text(), theme.c_border(), sc, 9, 0)
         rx -= iw + 8 * sc
         pw_btn = 136 * sc
         _draw_pill_hit(rx - pw_btn, 9 * sc, 28 * sc, "Ctrl+P Palette", theme.c_key_bg(), theme.c_text(), theme.c_border(), sc, 8, 0)
@@ -1599,7 +1620,7 @@ fn render_frame() -> i64 {
         wy += pb_h + gap
         wh -= pb_h + gap
     }
-    if g_view_mode == 1 {
+    if g_view_mode == 1 and g_editor_side == 0 {
         _draw_editor_view(gap, wy, usable_w, wh, sc)
     } else {
         cmd_h = 28 * sc
@@ -1621,7 +1642,16 @@ fn render_frame() -> i64 {
         }
         pane_w = (usable_w - gap) / 2
         other_w = usable_w - pane_w - gap
-        if g_show_inspector == 1 {
+        if g_view_mode == 1 and g_editor_side == 1 {
+            # Editor replaces the opposite panel (mirroring Alt+F3 Quick-View!)
+            if g_active_pane == 0 {
+                _draw_panel(0, gap, wy, pane_w, main_h, sc)
+                _draw_editor_view(gap + pane_w + gap, wy, other_w, main_h, sc)
+            } else {
+                _draw_editor_view(gap, wy, pane_w, main_h, sc)
+                _draw_panel(1, gap + pane_w + gap, wy, other_w, main_h, sc)
+            }
+        } else if g_show_inspector == 1 {
             # Quick-View replaces the opposite panel (never a cramped 3rd column!)
             if g_active_pane == 0 {
                 _draw_panel(0, gap, wy, pane_w, main_h, sc)
@@ -1642,8 +1672,8 @@ fn render_frame() -> i64 {
     bx = 10 * sc
     for fi in 0..8 {
         kl = "F10 Quit"
-        if fi == 0 { kl = "F3 View" }
-        if fi == 1 { kl = "F4 Edit" }
+        if fi == 0 { kl = "Alt+F3 View" }
+        if fi == 1 { kl = "Alt+F4 Edit" }
         if fi == 2 { kl = "F5 Copy" }
         if fi == 3 { kl = "F6 Move" }
         if fi == 4 { kl = "F7 Mkdir" }
@@ -1839,7 +1869,10 @@ fn ui_handle_click(mx: i64, my: i64, now_ms: i64) -> i64 {
         return 1
     }
     if found_act == 11 {
-        if editor.ed_open_selected(g_active_pane) >= 0 { g_view_mode = 1 }
+        if editor.ed_open_selected(g_active_pane) >= 0 {
+            g_editor_side = 0
+            g_view_mode = 1
+        }
         return 1
     }
     if found_act == 12 {
