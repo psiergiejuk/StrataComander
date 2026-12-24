@@ -6,9 +6,9 @@
 import std.arena
 import std.atomic
 import std.image
+import std.jpeg
 import std.sys
 import fb
-import jpeg_dec
 import theme
 import vfs
 
@@ -153,26 +153,14 @@ fn iv_load(path_ptr: i64, path_len: i64, file_sz: i64) -> i64 {
     prev_len = vfs.v_prev_meta(0)
     fmt = _detect_fmt_magic(prev_ptr, prev_len, pp, path_len)
     g_iv_fmt = fmt
-    if fmt == 6 {
-        _parse_jpeg_dims(prev_ptr, prev_len)
-        jh = jpeg_dec.jd_load_file(pp)
-        if jh != 0 {
-            g_iv_handle = jh
-            g_iv_w = image.width(jh)
-            g_iv_h = image.height(jh)
-            g_iv_has_alpha = 0
-        }
-        return fmt
-    }
-    if fmt == 7 {
-        return fmt
-    }
-    if fmt >= 1 and fmt <= 5 {
+    if fmt == 7 { return fmt }
+    if fmt >= 1 and fmt <= 6 {
         path_sl = _iv_path[0..path_len]
+        if fmt == 6 { _parse_jpeg_dims(prev_ptr, prev_len) }
         h = image.load(path_sl)
         if h == 0 {
-            g_iv_fmt = -1
-            return -1
+            if fmt != 6 { g_iv_fmt = -1; return -1 }
+            return fmt
         }
         g_iv_handle = h
         g_iv_w = image.width(h)
@@ -250,7 +238,7 @@ fn iv_draw(x: i64, y: i64, w: i64, h: i64, sc: i64) {
             tx = fb.fb_draw_i64(tx, y, g_iv_h, theme.c_text(), sc)
         }
         _draw_size_short(tx + 12 * sc, y, g_iv_file_sz, sc)
-        je = jpeg_dec.jd_last_err()
+        je = jpeg.last_err()
         msg = "Unsupported or invalid JPEG stream."
         if je == -20 { msg = "Progressive JPEG (SOF2) is not supported yet." }
         if je == -21 { msg = "Unsupported JPEG frame type (arithmetic/lossless)." }
