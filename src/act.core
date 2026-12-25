@@ -1,0 +1,1595 @@
+//! Action layer: every keyboard shortcut, menu entry and toolbar/panel click ends up
+//! here.  Keeps `main.core` (event loop) and `ui_shell.core` (drawing) thin and
+//! guarantees the same behaviour no matter how a feature was triggered.
+//!
+//! Numbering is stable because `ui_shell` embeds these ids in its hit-tests.
+
+import std.arena
+import std.file
+import std.fs
+import std.fmt
+import std.mem
+import std.sys
+import arch
+import clip
+import cmpr
+import drives
+import editor
+import find
+import keys
+import mdl
+import mren
+import nav
+import ops
+import task
+import vfs
+import ui_shell
+
+# --- action ids -------------------------------------------------------------
+const A_NONE = 0
+const A_NEW_TAB = 1
+const A_CLOSE_TAB = 2
+const A_NEXT_TAB = 3
+const A_PREV_TAB = 4
+const A_GOTO_TAB = 5
+const A_RENAME = 10
+const A_DELETE = 11
+const A_COPY = 12
+const A_MOVE = 13
+const A_MKDIR = 14
+const A_VIEW = 15
+const A_EDIT = 16
+const A_FIND = 20
+const A_FILTER = 22
+const A_COMPARE = 23
+const A_MREN = 24
+const A_SORT_NAME = 30
+const A_SORT_SIZE = 31
+const A_SORT_KIND = 32
+const A_SORT_DATE = 33
+const A_SORT_NONE = 34
+const A_HIDDEN = 40
+const A_SWAP = 41
+const A_SYNC = 42
+const A_BACK = 43
+const A_FWD = 44
+const A_REFRESH = 45
+const A_HOTLIST = 50
+const A_HOTADD = 51
+const A_USERS = 52
+const A_TOOLS = 53
+const A_CONSOLE = 54
+const A_PALETTE = 55
+const A_DRIVES_L = 56
+const A_DRIVES_R = 57
+const A_CLIP_COPY = 60
+const A_CLIP_PASTE = 61
+const A_INS_NAME = 62
+const A_INS_PATH = 63
+const A_SELMASK = 70
+const A_UNSELMASK = 71
+const A_INVERT = 72
+const A_SELALL = 73
+const A_SELNONE = 74
+const A_PACK = 80
+const A_UNPACK = 81
+const A_QUIT = 90
+const A_GOTO = 91
+const A_BROWSE_ARCH = 92
+const A_CTX = 95
+
+buf _act_tmp[1024]
+buf _act_tmp2[1024]
+buf _act_msg[512]
+var g_act_dirty, g_act_busy
+
+
+
+@no_alloc fn act_dirty() -> i64 = g_act_dirty
+@no_alloc
+fn act_clear_dirty() -> i64 {
+    g_act_dirty = 0
+    return 0
+}
+
+@no_alloc fn _act_slen(p: i64) -> i64 = mem.cstr_len(slice_from_raw(p, 1000))
+
+@no_alloc
+fn _act_set_msg(s: []u8, rc: i64) {
+    ops.ops_set_notice("StrataComander", s, rc)
+    ui_shell.ui_set_console(1)
+    g_act_dirty = 1
+}
+
+@no_alloc
+fn _act_notice(title: []u8, msg: []u8, rc: i64) {
+    ops.ops_set_notice(title, msg, rc)
+    ui_shell.ui_set_console(1)
+    g_act_dirty = 1
+}
+
+# ============================================================================
+# Tabs / navigation
+# ============================================================================
+
+@no_alloc
+fn act_new_tab(p: i64) -> i64 {
+    nav.tabs_sync(p)
+    r = nav.tabs_new(p)
+    if r < 0 {
+        _act_notice("Tabs", "Maximum of 8 tabs per panel reached.\n", 1)
+        return 1
+    }
+    _act_set_msg("New tab opened.\n", 0)
+    return 0
+}
+
+@no_alloc
+fn act_close_tab(p: i64) -> i64 {
+    if nav.tabs_count(p) <= 1 {
+        _act_notice("Tabs", "The last tab of a panel cannot be closed.\n", 1)
+        return 1
+    }
+    nav.tabs_close(p)
+    vfs.v_load_preview(p)
+    _act_set_msg("Tab closed.\n", 0)
+    return 0
+}
+
+@no_alloc
+fn act_goto_tab(p: i64, i: i64) -> i64 {
+    nav.tabs_goto(p, i)
+    vfs.v_load_preview(p)
+    g_act_dirty = 1
+    return 0
+}
+
+@no_alloc
+fn act_sync_panes(p: i64) -> i64 {
+    o = 1 - p
+    pl = vfs.v_copy_path(p, _act_tmp.ptr, 1000)
+    vfs.v_set_path_into(o, _act_tmp.ptr, pl)
+    nav.tabs_sync(o)
+    nav.hist_push(o)
+    vfs.v_load_preview(o)
+    _act_set_msg("Opposite panel synchronized to the active directory.\n", 0)
+    return 0
+}
+
+@no_alloc
+fn act_swap_panes() -> i64 {
+    vfs.v_swap_panels()
+    nav.tabs_sync(0)
+    nav.tabs_sync(1)
+    nav.hist_push(0)
+    nav.hist_push(1)
+    _act_set_msg("Panels swapped.\n", 0)
+    return 0
+}
+
+@no_alloc
+fn act_back(p: i64) -> i64 {
+    if nav.hist_back(p) == 0 {
+        _act_notice("History", "No previous directory in history.\n", 1)
+    }
+    g_act_dirty = 1
+    return 0
+}
+
+@no_alloc
+fn act_fwd(p: i64) -> i64 {
+    if nav.hist_fwd(p) == 0 {
+        _act_notice("History", "No next directory in history.\n", 1)
+    }
+    g_act_dirty = 1
+    return 0
+}
+
+@no_alloc
+fn act_refresh(p: i64) -> i64 {
+    vfs.v_refresh(p)
+    vfs.v_load_preview(p)
+    g_act_dirty = 1
+    return 0
+}
+
+@no_alloc
+fn act_hidden(p: i64) -> i64 {
+    vfs.v_toggle_hidden(p)
+    vfs.v_load_preview(p)
+    g_act_dirty = 1
+    return 0
+}
+
+@no_alloc
+fn act_sort(p: i64, mode: i64) -> i64 {
+    vfs.v_toggle_sort(p, mode)
+    vfs.v_load_preview(p)
+    g_act_dirty = 1
+    return 0
+}
+
+@no_alloc
+fn act_sort_reset(p: i64) -> i64 {
+    vfs.v_set_sort(p, 0, 0)
+    vfs.v_load_preview(p)
+    g_act_dirty = 1
+    return 0
+}
+
+# ============================================================================
+# Prompts (single line input)
+# ============================================================================
+
+@no_alloc
+fn act_rename_open(p: i64) -> i64 {
+    cur = vfs.v_pget(p, 1)
+    if cur < 0 or cur >= vfs.v_pget(p, 0) { return 1 }
+    if vfs.v_eget(p, cur, 2) == 1 {
+        np = vfs.v_name_ptr(p, cur)
+        if arena.rd8(np) == 46 and arena.rd8(np + 1) == 46 { return 1 }
+    }
+    np = vfs.v_name_ptr(p, cur)
+    nl = vfs.v_eget(p, cur, 0)
+    mdl.md_open_prompt(mdl.MD_P_RENAME, "Rename", "Enter confirm | Esc cancel", np, nl)
+    g_act_dirty = 1
+    return 0
+}
+
+@no_alloc
+fn act_mkdir_open(p: i64) -> i64 {
+    mdl.md_open_prompt(mdl.MD_P_MKDIR, "Create directory", "Enter confirm | Esc cancel", sys.slice_ptr(_act_tmp[0..1024]), copy_seed("new_dir"))
+    g_act_dirty = 1
+    return 0
+}
+
+@no_alloc
+fn copy_seed(s: []u8) -> i64 {
+    p = _act_tmp.ptr
+    n = fmt.finish_cstr(p, 1024, fmt.put_str(p, 1024, 0, s))
+    return n
+}
+
+@no_alloc
+fn act_filter_open(p: i64) -> i64 {
+    mdl.md_open_prompt(mdl.MD_P_FILTER, "Quick filter", "type to filter | Enter apply | Esc clear", vfs.v_filter_ptr(), vfs.v_filter_len(p))
+    g_act_dirty = 1
+    return 0
+}
+
+@no_alloc
+fn act_mask_open(p: i64, on: i64) -> i64 {
+    t = "Select mask"
+    h = "e.g. *.core or *2024* | Enter apply | Esc cancel"
+    if on == 0 {
+        t = "Unselect mask"
+        h = "e.g. *.tmp | Enter apply | Esc cancel"
+    }
+    mdl.md_open_prompt(mdl.MD_P_SELMASK, t, h, sys.slice_ptr(_act_tmp[0..1024]), copy_seed("*"))
+    if on == 0 { mdl.md_sub_set(mdl.MD_P_UNSELMASK) }
+    g_act_dirty = 1
+    return 0
+}
+
+@no_alloc
+fn act_mren_open(p: i64) -> i64 {
+    mdl.md_open_prompt(mdl.MD_P_MULTIREN, "Multi-Rename pattern", "[N] [C] [E] [Y] [M] [D] [T] [L] [U] | Enter preview", sys.slice_ptr(_act_tmp[0..1024]), copy_seed("[C]_[N].[E]"))
+    g_act_dirty = 1
+    return 0
+}
+
+@no_alloc
+fn act_find_open(p: i64) -> i64 {
+    mdl.md_open_prompt(mdl.MD_P_FIND, "Find files (Alt+F7)", "mask/substring, prefix with 'c:' for content grep", sys.slice_ptr(_act_tmp[0..1024]), 0)
+    g_act_dirty = 1
+    return 0
+}
+
+@no_alloc
+fn act_hotadd_open(p: i64) -> i64 {
+    # label defaults to the directory basename
+    tpl = vfs.v_path_ptr(p)
+    tl = vfs.v_path_len(p)
+    st = 0
+    for i in 0..tl {
+        if arena.rd8(tpl + i) == 47 { st = i + 1 }
+    }
+    lab = tpl + st
+    ll = tl - st
+    if ll <= 0 {
+        lab = tpl
+        ll = tl
+    }
+    mdl.md_open_prompt(mdl.MD_P_HOTADD, "Add to hotlist", "label for the current directory | Enter save", lab, ll)
+    g_act_dirty = 1
+    return 0
+}
+
+@no_alloc
+fn act_pack_open(p: i64) -> i64 {
+    mdl.md_open_prompt(mdl.MD_P_PACK, "Pack to archive (.zip)", "file name in the opposite panel | Enter create", sys.slice_ptr(_act_tmp[0..1024]), copy_seed("archive.zip"))
+    g_act_dirty = 1
+    return 0
+}
+
+@no_alloc
+fn act_unpack_open(p: i64) -> i64 {
+    cur = vfs.v_pget(p, 1)
+    if cur < 0 or cur >= vfs.v_pget(p, 0) { return 1 }
+    np = vfs.v_name_ptr(p, cur)
+    nl = vfs.v_eget(p, cur, 0)
+    if arch.ar_ext(np) == 0 {
+        _act_notice("Archive", "Cursor entry is not a .zip/.tar/.tar.gz/.tgz archive.\n", 1)
+        return 1
+    }
+    mdl.md_open_prompt(mdl.MD_P_EXTRACT, "Extract archive", "target name in the opposite panel (empty = here)", sys.slice_ptr(_act_tmp[0..1024]), 0)
+    g_act_dirty = 1
+    return 0
+}
+
+# ============================================================================
+# Prompt submission
+# ============================================================================
+
+@no_alloc
+fn _act_sub_name(ptr: i64, len: i64, dst: i64) -> i64 {
+    m = len
+    for i in 0..m {
+        if arena.rd8(ptr + i) == 47 { return -1 }
+    }
+    for i in 0..m { arena.wr8(dst + i, arena.rd8(ptr + i)) }
+    arena.wr8(dst + m, 0)
+    return m
+}
+
+@no_alloc
+fn act_prompt_submit(p: i64) -> i64 {
+    sub = mdl.md_sub()
+    bp = mdl.md_ptr()
+    bl = mdl.md_len()
+    # trim
+    s0 = 0
+    loop s0 < bl and arena.rd8(bp + s0) == 32 { s0 += 1 }
+    e0 = bl
+    loop e0 > s0 and arena.rd8(bp + e0 - 1) == 32 { e0 -= 1 }
+    ln = e0 - s0
+    bp = bp + s0
+    if sub == mdl.MD_P_RENAME {
+        rc = task.task_rename(p, vfs.v_pget(p, 1), bp, ln)
+        mdl.md_close()
+        if rc == 0 {
+            _act_set_msg("Renamed.\n", 0)
+        } else if rc == -5 {
+            _act_notice("Rename", "Target name already exists.\n", 1)
+        } else if rc == -3 {
+            _act_notice("Rename", "Name must not contain '/'.\n", 1)
+        } else if rc == -4 {
+            _act_notice("Rename", "Name unchanged.\n", 1)
+        } else {
+            _act_notice("Rename", "Rename failed.\n", rc)
+        }
+        return 0
+    }
+    if sub == mdl.MD_P_MKDIR {
+        if ln <= 0 {
+            mdl.md_close()
+            return 0
+        }
+        dp = _act_tmp.ptr
+        dl = vfs.v_copy_path(p, dp, 500)
+        pos = dl
+        if pos > 0 and arena.rd8(dp + pos - 1) != 47 {
+            arena.wr8(dp + pos, 47)
+            pos += 1
+        }
+        rc = _act_sub_name(bp, ln, dp + pos)
+        mdl.md_close()
+        if rc < 0 {
+            _act_notice("Mkdir", "Directory name must not contain '/'.\n", 1)
+            return 0
+        }
+        if fs.mkdir_p(dp, 493) == 0 {
+            vfs.v_refresh(p)
+            vfs.v_select_by_name_ptr(p, dp + pos, ln)
+            _act_set_msg("Directory created.\n", 0)
+        } else {
+            _act_notice("Mkdir", "mkdir failed (already exists or permission denied).\n", 1)
+        }
+        return 0
+    }
+    if sub == mdl.MD_P_FILTER {
+        # read the text first: md_close() clears the shared prompt buffer
+        vfs.v_set_filter(p, bp, ln)
+        vfs.v_load_preview(p)
+        mdl.md_close()
+        g_act_dirty = 1
+        return 0
+    }
+    if sub == mdl.MD_P_SELMASK or sub == mdl.MD_P_UNSELMASK {
+        on = 1
+        if sub == mdl.MD_P_UNSELMASK { on = 0 }
+        if ln > 0 { vfs.v_select_mask(p, bp, ln, on) }
+        mdl.md_close()
+        g_act_dirty = 1
+        return 0
+    }
+    if sub == mdl.MD_P_HOTADD {
+        pl = vfs.v_copy_path(p, _act_tmp2.ptr, 1000)
+        ops.ops_hot_add(bp, ln, _act_tmp2.ptr, pl)
+        mdl.md_close()
+        _act_set_msg("Directory added to the hotlist.\n", 0)
+        return 0
+    }
+    if sub == mdl.MD_P_MULTIREN {
+        n = mren.mren_prepare(p, bp, ln)
+        mdl.md_close()
+        if n < 0 {
+            _act_notice("Multi-Rename", "Pattern is empty.\n", 1)
+            return 0
+        }
+        if n == 0 {
+            _act_notice("Multi-Rename", "Pattern produces no changes.\n", 1)
+            return 0
+        }
+        mdl.md_open_list(mdl.MD_L_MREN, "Multi-Rename preview", "Enter apply | Esc cancel")
+        for i in 0..mren.mren_count() {
+            mdl.md_list_add(mren.mren_item_ptr(i), mren.mren_item_len(i))
+        }
+        g_act_dirty = 1
+        return 0
+    }
+    if sub == mdl.MD_P_FIND {
+        # the pattern lives in the modal buffer -- search *before* closing it
+        content = 0
+        fpat = bp
+        flen = ln
+        if ln > 2 and arena.rd8(bp) == 99 and arena.rd8(bp + 1) == 58 {
+            content = 1
+            fpat = bp + 2
+            flen = ln - 2
+        }
+        root = vfs.v_path_ptr(p)
+        n = find.find_run(root, fpat, flen, content)
+        mdl.md_close()
+        mdl.md_open_list(mdl.MD_L_FIND, "Find results", "Enter jump to file | Esc close")
+        for i in 0..find.find_count() {
+            mdl.md_list_add(find.find_path_ptr(i), find.find_path_len(i))
+        }
+        set_list_hint_count(find.find_count(), find.find_scanned())
+        if n == 0 {
+            _act_notice("Find", "Nothing found.\n", 1)
+        }
+        g_act_dirty = 1
+        return 0
+    }
+    if sub == mdl.MD_P_PACK {
+        rp = act_pack_run(p, bp, ln)
+        mdl.md_close()
+        return rp
+    }
+    if sub == mdl.MD_P_EXTRACT {
+        ru = act_unpack_run(p, bp, ln)
+        mdl.md_close()
+        return ru
+    }
+    mdl.md_close()
+    g_act_dirty = 1
+    return 0
+}
+
+buf _act_hint[192]
+var g_act_hint_len
+
+@no_alloc
+fn set_list_hint_count(cnt: i64, scanned: i64) {
+    hp = _act_hint.ptr
+    pos = fmt.put_i64(hp, 190, 0, cnt)
+    pos = fmt.put_str(hp, 190, pos, " hits, ")
+    pos = fmt.put_i64(hp, 190, pos, scanned)
+    pos = fmt.put_str(hp, 190, pos, " entries scanned")
+    g_act_hint_len = pos
+    fmt.finish_cstr(hp, 192, pos)
+    # note: pass the slice itself -- sys.slice_ptr() returns i64, not a []u8
+    mdl.md_set_hint(_act_hint[0..192])
+}
+
+# ============================================================================
+# List pickers
+# ============================================================================
+
+@no_alloc
+fn act_drives_open(target_pane: i64) -> i64 {
+    drives.dr_scan()
+    ops.ops_hot_seed()
+    if target_pane == 0 {
+        mdl.md_open_list(mdl.MD_L_DRIVES, "Drives / Devices & Favorites (LEFT)", "Enter jump | Esc close")
+    } else {
+        mdl.md_open_list(mdl.MD_L_DRIVES, "Drives / Devices & Favorites (RIGHT)", "Enter jump | Esc close")
+    }
+    mdl.md_set_arg(target_pane)
+    bp = _act_tmp.ptr
+    for i in 0..drives.dr_count() {
+        rl = drives.dr_format_row(i, bp, 1000)
+        if rl > 0 { mdl.md_list_add_tag(bp, rl, i) }
+    }
+    hcnt = ops.ops_hot_count()
+    if hcnt > 0 {
+        sep = "--- Favorites (Hotlist) ---"
+        for k in 0..sep.len { arena.wr8(bp + k, sep[k]) }
+        mdl.md_list_add_tag(bp, sep.len, -1)
+        for i in 0..hcnt {
+            pos = 0
+            tag = "[FAV] "
+            for k in 0..tag.len {
+                arena.wr8(bp + pos, tag[k])
+                pos += 1
+            }
+            nl = ops.ops_hot_name_len(i)
+            if nl > 20 { nl = 20 }
+            nptr = ops.ops_hot_name_ptr(i)
+            for k in 0..nl {
+                arena.wr8(bp + pos, arena.rd8(nptr + k))
+                pos += 1
+            }
+            loop pos < 28 {
+                arena.wr8(bp + pos, 32)
+                pos += 1
+            }
+            pl = ops.ops_hot_path_len(i)
+            if pl > 100 { pl = 100 }
+            pptr = ops.ops_hot_path_ptr(i)
+            for k in 0..pl {
+                arena.wr8(bp + pos, arena.rd8(pptr + k))
+                pos += 1
+            }
+            mdl.md_list_add_tag(bp, pos, 1000 + i)
+        }
+    }
+    g_act_dirty = 1
+    return 0
+}
+
+@no_alloc
+fn act_hotlist_open(p: i64) -> i64 {
+    ops.ops_hot_seed()
+    mdl.md_open_list(mdl.MD_L_HOTLIST, "Directory hotlist", "Enter go | Esc close")
+    bp = sys.slice_ptr(_act_tmp[0..1024])
+    for i in 0..ops.ops_hot_count() {
+        # "name    /full/path" so the list is readable at a glance
+        pos = 0
+        nl = ops.ops_hot_name_len(i)
+        if nl > 24 { nl = 24 }
+        nptr = ops.ops_hot_name_ptr(i)
+        for k in 0..nl {
+            arena.wr8(bp + pos, arena.rd8(nptr + k))
+            pos += 1
+        }
+        for k in 0..4 {
+            arena.wr8(bp + pos, 32)
+            pos += 1
+        }
+        pl = ops.ops_hot_path_len(i)
+        if pl > 100 { pl = 100 }
+        pptr = ops.ops_hot_path_ptr(i)
+        for k in 0..pl {
+            arena.wr8(bp + pos, arena.rd8(pptr + k))
+            pos += 1
+        }
+        mdl.md_list_add_tag(bp, pos, i)
+    }
+    g_act_dirty = 1
+    return 0
+}
+
+fn _act_ctx_item(s: []u8, tag: i64) -> i64 {
+    bp = _act_tmp.ptr
+    for i in 0..s.len { arena.wr8(bp + i, s[i]) }
+    mdl.md_list_add_tag(bp, s.len, tag)
+    return 0
+}
+
+# Prawy przycisk na pliku: zaznacz wiersz i pokaż listę akcji. Wszystkie pozycje wołają te same
+# funkcje co klawisze (F4/F5/F6/F2/F8/F7) — jedno źródło prawdy, żadnej duplikacji logiki.
+fn act_ctxmenu_open(packed: i64) -> i64 {
+    p = packed / 4096
+    idx = packed & 4095
+    ui_shell.ui_set_state(p, 0, 0)
+    vfs.v_pset(p, 1, idx)
+    vfs.v_load_preview(p)
+    mdl.md_open_list(mdl.MD_L_CTX, "File actions (right click)", "Enter run | Esc close")
+    _act_ctx_item("Open in QuickView", 1)
+    _act_ctx_item("Edit in editor [F4]", 2)
+    _act_ctx_item("Copy to other pane [F5]", 3)
+    _act_ctx_item("Move to other pane [F6]", 4)
+    _act_ctx_item("Rename [F2]", 5)
+    _act_ctx_item("Delete [F8]", 6)
+    _act_ctx_item("New folder [F7]", 7)
+    _act_ctx_item("Find in files [Ctrl+F]", 8)
+    g_act_dirty = 1
+    return 0
+}
+
+@no_alloc
+fn act_usermenu_open(p: i64) -> i64 {
+    ops.ops_load_config()
+    mdl.md_open_list(mdl.MD_L_USERMENU, "User menu (F9)", "Enter run command | Esc close")
+    shown = 0
+    for i in 0..ops.ops_um_count() {
+        if ops.ops_um_applies(i, p) == 1 {
+            mdl.md_list_add_tag(ops.ops_um_name_ptr(i), ops.ops_um_name_len(i), i)
+            shown += 1
+        }
+    }
+    if shown == 0 {
+        _act_notice("User menu", "No matching entries. Add a [usermenu] section to strcomander.toml.\n", 1)
+        mdl.md_close()
+        return 0
+    }
+    g_act_dirty = 1
+    return 0
+}
+
+@no_alloc
+fn act_tablist_open(p: i64) -> i64 {
+    mdl.md_open_list(mdl.MD_L_TABS, "Open tabs", "Enter switch | Esc close")
+    for i in 0..nav.tabs_count(p) {
+        mdl.md_list_add_tag(nav.tabs_path_ptr(p, i), nav.tabs_path_len(p, i), i)
+    }
+    g_act_dirty = 1
+    return 0
+}
+
+@no_alloc
+fn act_list_pick(p: i64) -> i64 {
+    sub = mdl.md_sub()
+    sel = mdl.md_sel()
+    tag = mdl.md_item_tag(sel)
+    if sub == mdl.MD_L_CTX {
+        mdl.md_close()
+        if tag == 1 {
+            ui_shell.ui_set_mode(0)
+            vfs.v_load_preview(p)
+        } else if tag == 2 {
+            if editor.ed_open_selected(p) >= 0 { ui_shell.ui_set_mode(1) }
+        } else if tag == 3 {
+            return act_copy(p)
+        } else if tag == 4 {
+            return act_move(p)
+        } else if tag == 5 {
+            return act_rename_open(p)
+        } else if tag == 6 {
+            return act_delete_open(p)
+        } else if tag == 7 {
+            return act_mkdir_open(p)
+        } else if tag == 8 {
+            return act_find_open(p)
+        }
+        g_act_dirty = 1
+        return 0
+    }
+    if sub == mdl.MD_L_DRIVES {
+        if tag < 0 { return 0 }
+        tp = mdl.md_arg()
+        if tp != 0 and tp != 1 { tp = p }
+        mdl.md_close()
+        path = 0
+        pl = 0
+        if tag >= 1000 {
+            hi = tag - 1000
+            path = ops.ops_hot_path_ptr(hi)
+            pl = ops.ops_hot_path_len(hi)
+        } else {
+            path = drives.dr_path_ptr(tag)
+            pl = drives.dr_path_len(tag)
+        }
+        if pl > 0 and vfs.v_set_path_into(tp, path, pl) >= 0 {
+            ui_shell.ui_set_active(tp)
+            nav.tabs_sync(tp)
+            nav.hist_push(tp)
+            vfs.v_load_preview(tp)
+            _act_set_msg("Switched drive / location.\n", 0)
+        } else {
+            _act_notice("Drives", "Mount point or directory is not accessible.\n", 1)
+        }
+        return 0
+    }
+    if sub == mdl.MD_L_HOTLIST {
+        mdl.md_close()
+        path = ops.ops_hot_path_ptr(tag)
+        pl = ops.ops_hot_path_len(tag)
+        if vfs.v_set_path_into(p, path, pl) >= 0 {
+            nav.tabs_sync(p)
+            nav.hist_push(p)
+            vfs.v_load_preview(p)
+            _act_set_msg("Jumped to hotlist directory.\n", 0)
+        } else {
+            _act_notice("Hotlist", "Directory is not accessible.\n", 1)
+        }
+        return 0
+    }
+    if sub == mdl.MD_L_USERMENU {
+        mdl.md_close()
+        ops.ops_um_expand(tag, p, _act_tmp.ptr, 1000)
+        cl = _act_slen(_act_tmp.ptr)
+        ops.ops_run_shell(vfs.v_path_ptr(p), vfs.v_path_len(p), _act_tmp.ptr, cl)
+        ui_shell.ui_set_console(1)
+        vfs.v_refresh(p)
+        vfs.v_load_preview(p)
+        g_act_dirty = 1
+        return 0
+    }
+    if sub == mdl.MD_L_TABS {
+        mdl.md_close()
+        return act_goto_tab(p, tag)
+    }
+    if sub == mdl.MD_L_FIND {
+        # jump: switch the pane to the hit's directory and select the file
+        mdl.md_close()
+        dl = find.find_split_dir(sel, _act_tmp.ptr, 1000)
+        if vfs.v_set_path_into(p, _act_tmp.ptr, dl) >= 0 {
+            nav.tabs_sync(p)
+            nav.hist_push(p)
+            vfs.v_select_by_name_ptr(p, find.find_base_ptr(sel), find.find_base_len(sel))
+            vfs.v_load_preview(p)
+        } else {
+            _act_notice("Find", "Path no longer exists.\n", 1)
+        }
+        g_act_dirty = 1
+        return 0
+    }
+    if sub == mdl.MD_L_COMPARE {
+        mdl.md_close()
+        side = cmpr.cm_item_side(sel)
+        idx = cmpr.cm_item_idx(sel)
+        vfs.v_pset(side, 1, idx)
+        ui_shell.ui_set_active(side)
+        vfs.v_load_preview(side)
+        g_act_dirty = 1
+        return 0
+    }
+    if sub == mdl.MD_L_DIFF {
+        mdl.md_close()
+        g_act_dirty = 1
+        return 0
+    }
+    if sub == mdl.MD_L_MREN {
+        mdl.md_close()
+        ok = mren.mren_apply(p)
+        err = mren.mren_err()
+        if err == 0 {
+            _act_set_msg("Renamed entries.\n", 0)
+        } else {
+            _act_notice("Multi-Rename", "Some renames failed (name collision or permissions).\n", 1)
+        }
+        g_act_dirty = 1
+        return 0
+    }
+    if sub == mdl.MD_L_ARCHIVE {
+        mdl.md_close()
+        idx = tag
+        rc = arch.ar_extract(idx, vfs.v_path_ptr(1 - p))
+        if rc >= 0 {
+            vfs.v_refresh(1 - p)
+            _act_set_msg("Extracted from archive.\n", 0)
+        } else {
+            _act_notice("Archive", "Extraction failed.\n", rc)
+        }
+        return 0
+    }
+    mdl.md_close()
+    g_act_dirty = 1
+    return 0
+}
+
+# ============================================================================
+# Compare / diff
+# ============================================================================
+
+@no_alloc
+fn act_compare(p: i64) -> i64 {
+    cl = vfs.v_pget(p, 1)
+    cr = vfs.v_pget(1 - p, 1)
+    kl = vfs.v_eget(p, cl, 2)
+    kr = vfs.v_eget(1 - p, cr, 2)
+    if kl != 1 and kr != 1 {
+        # both cursors are files: offer a line diff
+        if vfs.v_child_path_into(p, cl, _act_tmp.ptr, 500) > 0 and vfs.v_child_path_into(1 - p, cr, _act_tmp2.ptr, 500) > 0 {
+            n = cmpr.cm_files(_act_tmp.ptr, _act_tmp2.ptr)
+            mdl.md_open_list(mdl.MD_L_DIFF, "File diff (-left / +right)", "Esc close")
+            for i in 0..cmpr.cm_count() {
+                mdl.md_list_add(cmpr.cm_item_ptr(i), cmpr.cm_item_len(i))
+            }
+            if n == 0 { _act_notice("Diff", "Files are identical (first 64 KB).\n", 0) }
+            g_act_dirty = 1
+            return 0
+        }
+    }
+    n = cmpr.cm_dirs(p, 1 - p)
+    mdl.md_open_list(mdl.MD_L_COMPARE, "Directory compare (< only here, > only there, ! differs)", "Enter jump | Esc close")
+    for i in 0..cmpr.cm_count() {
+        mdl.md_list_add(cmpr.cm_item_ptr(i), cmpr.cm_item_len(i))
+    }
+    set_list_hint_count(cmpr.cm_count(), vfs.v_pget(p, 0) + vfs.v_pget(1 - p, 0))
+    if n == 0 { _act_notice("Compare", "Directories are identical.\n", 0) }
+    g_act_dirty = 1
+    return 0
+}
+
+# ============================================================================
+# Archives
+# ============================================================================
+
+/// Enters the archive under the cursor as a *directory*: the panel then lists the
+/// members, `Enter` descends into sub-folders, `Enter` on a file extracts it to the
+/// opposite panel and `Backspace` goes up (and finally leaves the archive).
+@no_alloc
+fn act_archive_enter(p: i64) -> i64 {
+    cur = vfs.v_pget(p, 1)
+    if cur < 0 or cur >= vfs.v_pget(p, 0) { return 1 }
+    if vfs.v_child_path_into(p, cur, _act_tmp.ptr, 1000) <= 0 { return 1 }
+    pl = _act_slen(_act_tmp.ptr)
+    if arch.ar_ext(_act_tmp.ptr) == 0 { return 1 }
+    fmtv = vfs.v_arch_enter(p, _act_tmp.ptr, pl)
+    if fmtv == 0 {
+        _act_notice("Archive", "Unsupported or damaged archive.\n", 1)
+        return 1
+    }
+    _act_set_msg("Archive opened. Backspace leaves it, Enter on a file extracts to the opposite panel.\n", 0)
+    g_act_dirty = 1
+    return 0
+}
+
+/// Enter while the panel is inside an archive.
+@no_alloc
+fn act_archive_key_enter(p: i64) -> i64 {
+    cur = vfs.v_pget(p, 1)
+    if cur < 0 or cur >= vfs.v_pget(p, 0) { return 1 }
+    np = vfs.v_name_ptr(p, cur)
+    nl = vfs.v_eget(p, cur, 0)
+    if nl == 2 and arena.rd8(np) == 46 and arena.rd8(np + 1) == 46 {
+        vfs.v_arch_parent(p)
+        g_act_dirty = 1
+        return 0
+    }
+    if vfs.v_eget(p, cur, 2) == 1 {
+        if vfs.v_arch_descend(p, np, nl) == 1 { g_act_dirty = 1 }
+        return 0
+    }
+    return act_archive_extract_entry(p, cur)
+}
+
+/// Extracts one archive member (the cursor entry) into the opposite panel.
+@no_alloc
+fn act_archive_extract_entry(p: i64, cur: i64) -> i64 {
+    mi = vfs.v_arch_member_index(p, cur)
+    if mi < 0 {
+        _act_notice("Archive", "Member not found in the archive.\n", 1)
+        return 1
+    }
+    if arch.ar_extract(mi, vfs.v_path_ptr(1 - p)) < 0 {
+        _act_notice("Archive", "Extraction failed (member too large or destination unwritable).\n", 1)
+        return 1
+    }
+    vfs.v_refresh(1 - p)
+    np = vfs.v_name_ptr(p, cur)
+    nl = vfs.v_eget(p, cur, 0)
+    _act_set_msg("Extracted to the opposite panel.\n", 0)
+    vfs.v_select_by_name_ptr(1 - p, np, nl)
+    g_act_dirty = 1
+    return 0
+}
+
+/// Backspace while the panel is inside an archive.
+@no_alloc
+fn act_archive_back(p: i64) -> i64 {
+    vfs.v_arch_parent(p)
+    g_act_dirty = 1
+    return 0
+}
+
+@no_alloc
+fn act_pack_run(p: i64, name: i64, nl: i64) -> i64 {
+    if nl <= 0 {
+        g_act_dirty = 1
+        return 0
+    }
+    out = _act_tmp.ptr
+    dl = vfs.v_copy_path(1 - p, out, 500)
+    pos = dl
+    if pos > 0 and arena.rd8(out + pos - 1) != 47 {
+        arena.wr8(out + pos, 47)
+        pos += 1
+    }
+    if _act_sub_name(name, nl, out + pos) < 0 {
+        _act_notice("Pack", "Archive name must not contain '/'.\n", 1)
+        return 0
+    }
+    rc = arch.ar_create_begin(out)
+    if rc != 0 {
+        _act_notice("Pack", "Cannot create the archive file.\n", 1)
+        return 0
+    }
+    added = 0
+    sel = vfs.v_sel_cnt(p)
+    total = vfs.v_pget(p, 0)
+    for i in 0..total {
+        use = 0
+        if sel > 0 {
+            if vfs.v_eget(p, i, 3) == 1 { use = 1 }
+        } else {
+            use = 1
+        }
+        if use == 0 { continue }
+        if vfs.v_eget(p, i, 2) != 0 { continue }
+        if vfs.v_child_path_into(p, i, _act_tmp2.ptr, 1000) <= 0 { continue }
+        np = vfs.v_name_ptr(p, i)
+        nlen = vfs.v_eget(p, i, 0)
+        if arch.ar_create_add(_act_tmp2.ptr, np, nlen) == 0 { added += 1 }
+    }
+    arch.ar_create_end()
+    vfs.v_refresh(1 - p)
+    if added == 0 {
+        _act_notice("Pack", "No regular files selected (directories are not packed).\n", 1)
+    } else {
+        _act_set_msg("Archive created with packed files.\n", 0)
+    }
+    return 0
+}
+
+@no_alloc
+fn act_unpack_run(p: i64, name: i64, nl: i64) -> i64 {
+    cur = vfs.v_pget(p, 1)
+    if vfs.v_child_path_into(p, cur, _act_tmp2.ptr, 1000) <= 0 { return 1 }
+    fmtv = arch.ar_open(_act_tmp2.ptr)
+    if fmtv == 0 {
+        _act_notice("Archive", "Unsupported or damaged archive.\n", 1)
+        return 0
+    }
+    tgt = _act_tmp.ptr
+    tl = vfs.v_copy_path(1 - p, tgt, 500)
+    pos = tl
+    if pos > 0 and arena.rd8(tgt + pos - 1) != 47 {
+        arena.wr8(tgt + pos, 47)
+        pos += 1
+    }
+    if nl > 0 {
+        r = _act_sub_name(name, nl, tgt + pos)
+        if r < 0 {
+            _act_notice("Extract", "Target name must not contain '/'.\n", 1)
+            return 0
+        }
+        sys.mkdir(tgt, 493)
+    }
+    rc = arch.ar_extract(-1, tgt)
+    vfs.v_refresh(1 - p)
+    if rc >= 0 {
+        _act_set_msg("Archive extracted into the opposite panel.\n", 0)
+    } else if rc == -7 {
+        _act_notice("Extract", "Deflate stream failed to decode.\n", rc)
+    } else {
+        _act_notice("Extract", "Extraction failed (permissions or size limits).\n", rc)
+    }
+    return 0
+}
+
+# ============================================================================
+# File operations (planned + resumable)
+# ============================================================================
+
+@no_alloc
+fn act_copy(p: i64) -> i64 {
+    r = task.task_start(task.TK_OP_COPY, p, 1 - p)
+    if r < 0 {
+        _act_notice("Copy", "Nothing to copy.\n", r)
+        return 0
+    }
+    ui_shell.ui_set_console(1)
+    g_act_dirty = 1
+    return 0
+}
+
+@no_alloc
+fn act_move(p: i64) -> i64 {
+    r = task.task_start(task.TK_OP_MOVE, p, 1 - p)
+    if r < 0 {
+        _act_notice("Move", "Nothing to move.\n", r)
+        return 0
+    }
+    ui_shell.ui_set_console(1)
+    g_act_dirty = 1
+    return 0
+}
+
+@no_alloc
+fn act_delete_open(p: i64) -> i64 {
+    cnt = vfs.v_sel_cnt(p)
+    cur = vfs.v_pget(p, 1)
+    np = vfs.v_name_ptr(p, cur)
+    nl = vfs.v_eget(p, cur, 0)
+    if cnt == 0 and nl == 2 and arena.rd8(np) == 46 and arena.rd8(np + 1) == 46 { return 1 }
+    t = "Confirm delete"
+    h = "Enter/Y delete | Esc/N cancel"
+    mdl.md_open_confirm(mdl.MD_C_DELETE, t, h, p)
+    mdl.md_list_add(np, nl)
+    if cnt > 0 {
+        mdl.md_list_reset()
+        for i in 0..cnt {
+            idx = vfs.v_sel_get(p, i)
+            if idx >= 0 { mdl.md_list_add(vfs.v_name_ptr(p, idx), vfs.v_eget(p, idx, 0)) }
+        }
+    }
+    g_act_dirty = 1
+    return 0
+}
+
+@no_alloc
+fn act_delete_run(p: i64) -> i64 {
+    r = task.task_start(task.TK_OP_DELETE, p, p)
+    if r < 0 {
+        _act_notice("Delete", "Nothing to delete.\n", r)
+        return 0
+    }
+    ui_shell.ui_set_console(1)
+    g_act_dirty = 1
+    return 0
+}
+
+@no_alloc
+fn act_conflict_prompt() -> i64 {
+    if task.task_conflict() == 0 { return 0 }
+    t = "Overwrite?"
+    h = "O overwrite | S skip | A all | Esc cancel"
+    mdl.md_open_confirm(mdl.MD_C_CONFLICT, t, h, 0)
+    mdl.md_list_add(task.task_label_ptr(), task.task_label_len())
+    g_act_dirty = 1
+    return 0
+}
+
+@no_alloc
+fn act_confirm_key(ch: i64) -> i64 {
+    sub = mdl.md_sub()
+    if sub == mdl.MD_C_DELETE {
+        if ch == 121 or ch == 89 or ch == 10 {
+            p = mdl.md_arg()
+            mdl.md_close()
+            return act_delete_run(p)
+        }
+        if ch == 110 or ch == 78 or ch == 27 {
+            mdl.md_close()
+            g_act_dirty = 1
+        }
+        return 0
+    }
+    if sub == mdl.MD_C_CONFLICT {
+        res = 3
+        if ch == 111 or ch == 79 or ch == 10 { res = 0 }
+        if ch == 115 or ch == 83 { res = 1 }
+        if ch == 97 or ch == 65 { res = 2 }
+        mdl.md_close()
+        if res == 3 {
+            task.task_resolve(3)
+            _act_notice("Copy", "Operation cancelled.\n", 1)
+        } else {
+            task.task_resolve(res)
+        }
+        g_act_dirty = 1
+        return 0
+    }
+    mdl.md_close()
+    g_act_dirty = 1
+    return 0
+}
+
+# Steps the running task once and keeps the UI responsive.
+@no_alloc
+fn act_task_pump() -> i64 {
+    if task.task_active() == 0 { return 0 }
+    if task.task_conflict() == 1 {
+        if mdl.md_active() == 0 { act_conflict_prompt() }
+        return 1
+    }
+    r = task.task_step()
+    g_act_dirty = 1
+    if r == 0 {
+        e = task.task_err()
+        if e == 0 {
+            _act_notice("Files", "Operation finished.\n", 0)
+        } else if e == -12 {
+            _act_notice("Files", "Operation cancelled by user.\n", 1)
+        } else if e == -11 {
+            _act_notice("Move", "Directory moved across filesystems is not supported (copy + rename instead).\n", 1)
+        } else {
+            _act_notice("Files", "Operation finished with errors.\n", 1)
+        }
+    }
+    return 1
+}
+
+# ============================================================================
+# Clipboard / command line insertion
+# ============================================================================
+
+@no_alloc
+fn act_clip_copy(p: i64) -> i64 {
+    clip.clip_clear()
+    sel = vfs.v_sel_cnt(p)
+    wrote = 0
+    if sel > 0 {
+        for i in 0..sel {
+            idx = vfs.v_sel_get(p, i)
+            if idx < 0 { continue }
+            if vfs.v_child_path_into(p, idx, _act_tmp.ptr, 1000) <= 0 { continue }
+            if wrote > 0 { clip.clip_push_ch(32) }
+            clip.clip_push_quoted(_act_tmp.ptr, _act_slen(_act_tmp.ptr))
+            wrote += 1
+        }
+    } else {
+        cur = vfs.v_pget(p, 1)
+        if vfs.v_child_path_into(p, cur, _act_tmp.ptr, 1000) > 0 {
+            clip.clip_push_quoted(_act_tmp.ptr, _act_slen(_act_tmp.ptr))
+            wrote = 1
+        }
+    }
+    if wrote == 0 {
+        _act_notice("Clipboard", "Nothing to copy.\n", 1)
+    } else {
+        if clip.clip_publish() == 1 {
+            _act_set_msg("Path(s) copied to the system clipboard (Ctrl+Shift+V pastes).\n", 0)
+        } else {
+            _act_set_msg("Path(s) copied to the in-app clipboard.\n", 0)
+        }
+    }
+    return 0
+}
+
+@no_alloc
+fn act_clip_paste_editor() -> i64 {
+    # prefer a foreign selection when one is on offer, else fall back to our own buffer
+    if clip.clip_offer_ready() == 1 { clip.clip_pull() }
+    if clip.clip_has() == 0 { return 0 }
+    cp = clip.clip_ptr()
+    n = clip.clip_len()
+    for i in 0..n {
+        editor.ed_insert_ch(arena.rd8(cp + i))
+    }
+    g_act_dirty = 1
+    return 0
+}
+
+@no_alloc
+fn act_ins_name(p: i64) -> i64 {
+    cur = vfs.v_pget(p, 1)
+    if cur < 0 or cur >= vfs.v_pget(p, 0) { return 1 }
+    np = vfs.v_name_ptr(p, cur)
+    nl = vfs.v_eget(p, cur, 0)
+    if ui_shell.ui_cmd_len() > 0 { ui_shell.ui_cmd_ch(32) }
+    for i in 0..nl { ui_shell.ui_cmd_ch(arena.rd8(np + i)) }
+    g_act_dirty = 1
+    return 0
+}
+
+@no_alloc
+fn act_ins_path(p: i64) -> i64 {
+    cur = vfs.v_pget(p, 1)
+    if cur < 0 or cur >= vfs.v_pget(p, 0) { return 1 }
+    if ui_shell.ui_cmd_len() > 0 { ui_shell.ui_cmd_ch(32) }
+    if vfs.v_child_path_into(p, cur, _act_tmp.ptr, 1000) > 0 {
+        n = _act_slen(_act_tmp.ptr)
+        for i in 0..n { ui_shell.ui_cmd_ch(arena.rd8(_act_tmp.ptr + i)) }
+    }
+    g_act_dirty = 1
+    return 0
+}
+
+# ============================================================================
+# Key routing
+# ============================================================================
+
+/// Handles keys while a modal (prompt / list / confirm) is open.
+/// `ch` is the printable ASCII produced by the key, or -1.
+@no_alloc
+fn act_modal_key(kc: i64, ch: i64, p: i64) -> i64 {
+    kind = mdl.md_kind()
+    if kind == 1 {
+        if kc == 1 {
+            mdl.md_close()
+            g_act_dirty = 1
+            return 1
+        }
+        if kc == 28 {
+            return act_prompt_submit(p)
+        }
+        if kc == 14 {
+            mdl.md_backspace()
+            # live quick-filter: reapply on every keystroke
+            if mdl.md_sub() == mdl.MD_P_FILTER {
+                vfs.v_set_filter(p, mdl.md_ptr(), mdl.md_len())
+                vfs.v_load_preview(p)
+            }
+            g_act_dirty = 1
+            return 1
+        }
+        if ch >= 32 and ch <= 126 {
+            mdl.md_ch(ch)
+            if mdl.md_sub() == mdl.MD_P_FILTER {
+                vfs.v_set_filter(p, mdl.md_ptr(), mdl.md_len())
+                vfs.v_load_preview(p)
+            }
+            g_act_dirty = 1
+            return 1
+        }
+        return 1
+    }
+    if kind == 2 {
+        if kc == 1 {
+            mdl.md_close()
+            g_act_dirty = 1
+            return 1
+        }
+        if kc == 103 {
+            mdl.md_sel_move(-1)
+            g_act_dirty = 1
+            return 1
+        }
+        if kc == 108 {
+            mdl.md_sel_move(1)
+            g_act_dirty = 1
+            return 1
+        }
+        if kc == 104 {
+            mdl.md_sel_move(-12)
+            g_act_dirty = 1
+            return 1
+        }
+        if kc == 109 {
+            mdl.md_sel_move(12)
+            g_act_dirty = 1
+            return 1
+        }
+        if kc == 102 {
+            mdl.md_set_sel(0)
+            g_act_dirty = 1
+            return 1
+        }
+        if kc == 107 {
+            mdl.md_set_sel(mdl.md_cnt() - 1)
+            g_act_dirty = 1
+            return 1
+        }
+        if kc == 28 {
+            return act_list_pick(p)
+        }
+        return 1
+    }
+    if kind == 3 {
+        if kc == 1 {
+            if mdl.md_sub() == mdl.MD_C_CONFLICT { task.task_resolve(3) }
+            mdl.md_close()
+            g_act_dirty = 1
+            return 1
+        }
+        if kc == 15 {
+            # cycle Tabs / Shift+Tab through list-less confirms: Enter confirms
+            return act_confirm_key(10)
+        }
+        if ch >= 0 { return act_confirm_key(ch) }
+        if kc == 28 { return act_confirm_key(10) }
+        return 1
+    }
+    mdl.md_close()
+    return 1
+}
+
+/// Normal-mode key dispatch for every shortcut added on top of the legacy loop.
+/// Returns 1 when the key was consumed.
+@no_alloc
+fn act_key(kc: i64, ctrl: i64, alt: i64, shift: i64, ch: i64, p: i64) -> i64 {
+    if keys.k_new_tab(kc, ctrl, alt, shift) == 1 {
+        act_new_tab(p)
+        return 1
+    }
+    if keys.k_close_tab(kc, ctrl, alt, shift) == 1 {
+        act_close_tab(p)
+        return 1
+    }
+    if keys.k_next_tab(kc, ctrl, alt, shift) == 1 {
+        nav.tabs_next(p)
+        vfs.v_load_preview(p)
+        g_act_dirty = 1
+        return 1
+    }
+    if keys.k_prev_tab(kc, ctrl, alt, shift) == 1 {
+        nav.tabs_prev(p)
+        vfs.v_load_preview(p)
+        g_act_dirty = 1
+        return 1
+    }
+    if keys.k_rename(kc, ctrl, alt, shift) == 1 {
+        act_rename_open(p)
+        return 1
+    }
+    if keys.k_usermenu(kc, ctrl, alt, shift) == 1 {
+        act_usermenu_open(p)
+        return 1
+    }
+    if keys.k_tools(kc, ctrl, alt, shift) == 1 {
+        ui_shell.ui_set_mode(2)
+        g_act_dirty = 1
+        return 1
+    }
+    if keys.k_goto(kc, ctrl, alt, shift) == 1 {
+        ui_shell.ui_goto_open(p)
+        g_act_dirty = 1
+        return 1
+    }
+    if keys.k_drives_left(kc, ctrl, alt, shift) == 1 {
+        act_drives_open(0)
+        return 1
+    }
+    if keys.k_drives_right(kc, ctrl, alt, shift) == 1 {
+        act_drives_open(1)
+        return 1
+    }
+    if keys.k_hotlist(kc, ctrl, alt, shift) == 1 {
+        act_hotlist_open(p)
+        return 1
+    }
+    if keys.k_hotadd(kc, ctrl, alt, shift) == 1 {
+        act_hotadd_open(p)
+        return 1
+    }
+    if keys.k_find(kc, ctrl, alt, shift) == 1 {
+        act_find_open(p)
+        return 1
+    }
+    if keys.k_filter(kc, ctrl, alt, shift) == 1 {
+        if vfs.v_filter_len(p) > 0 {
+            vfs.v_filter_clear(p)
+            vfs.v_load_preview(p)
+            _act_set_msg("Quick filter cleared.\n", 0)
+        } else {
+            act_filter_open(p)
+        }
+        return 1
+    }
+    if keys.k_compare(kc, ctrl, alt, shift) == 1 {
+        act_compare(p)
+        return 1
+    }
+    if keys.k_mren(kc, ctrl, alt, shift) == 1 {
+        act_mren_open(p)
+        return 1
+    }
+    if keys.k_swap(kc, ctrl, alt, shift) == 1 {
+        act_swap_panes()
+        return 1
+    }
+    if keys.k_sync_left(kc, ctrl, alt, shift) == 1 or keys.k_sync_right(kc, ctrl, alt, shift) == 1 {
+        act_sync_panes(p)
+        return 1
+    }
+    if keys.k_hidden(kc, ctrl, alt, shift) == 1 {
+        act_hidden(p)
+        return 1
+    }
+    if keys.k_back(kc, ctrl, alt, shift) == 1 {
+        act_back(p)
+        return 1
+    }
+    if keys.k_fwd(kc, ctrl, alt, shift) == 1 {
+        act_fwd(p)
+        return 1
+    }
+    if keys.k_refresh(kc, ctrl, alt, shift) == 1 {
+        act_refresh(p)
+        return 1
+    }
+    if keys.k_ins_name(kc, ctrl, alt, shift) == 1 {
+        act_ins_name(p)
+        return 1
+    }
+    if keys.k_ins_path(kc, ctrl, alt, shift) == 1 {
+        act_ins_path(p)
+        return 1
+    }
+    if keys.k_clip_copy(kc, ctrl, alt, shift) == 1 {
+        act_clip_copy(p)
+        return 1
+    }
+    if keys.k_clip_paste(kc, ctrl, alt, shift) == 1 {
+        if ui_shell.ui_get_state(3) == 1 {
+            act_clip_paste_editor()
+        } else {
+            if clip.clip_offer_ready() == 1 { clip.clip_pull() }
+            cp = clip.clip_ptr()
+            n = clip.clip_len()
+            for i in 0..n {
+                c = arena.rd8(cp + i)
+                if c != 10 { ui_shell.ui_cmd_ch(c) }
+            }
+            g_act_dirty = 1
+        }
+        return 1
+    }
+    if keys.k_sort_name(kc, ctrl, alt, shift) == 1 {
+        act_sort(p, 0)
+        return 1
+    }
+    if keys.k_sort_ext(kc, ctrl, alt, shift) == 1 {
+        act_sort(p, 3)
+        return 1
+    }
+    if keys.k_sort_size(kc, ctrl, alt, shift) == 1 {
+        act_sort(p, 1)
+        return 1
+    }
+    if keys.k_sort_date(kc, ctrl, alt, shift) == 1 {
+        act_sort(p, 2)
+        return 1
+    }
+    if keys.k_sort_none(kc, ctrl, alt, shift) == 1 {
+        act_sort_reset(p)
+        return 1
+    }
+    if keys.k_mask(kc, ctrl, alt, shift) == 1 {
+        act_mask_open(p, 1)
+        return 1
+    }
+    if keys.k_unmask(kc, ctrl, alt, shift) == 1 {
+        act_mask_open(p, 0)
+        return 1
+    }
+    if keys.k_invert(kc, ctrl, alt, shift) == 1 {
+        vfs.v_select_invert(p)
+        g_act_dirty = 1
+        return 1
+    }
+    if keys.k_pack(kc, ctrl, alt, shift) == 1 {
+        act_pack_open(p)
+        return 1
+    }
+    if keys.k_unpack(kc, ctrl, alt, shift) == 1 {
+        act_unpack_open(p)
+        return 1
+    }
+    # Enter inside an archive navigates / extracts instead of opening a file
+    if kc == 28 and ctrl == 0 and alt == 0 and ui_shell.ui_cmd_len() == 0 {
+        if vfs.v_arch_on(p) == 1 {
+            act_archive_key_enter(p)
+            return 1
+        }
+        cur = vfs.v_pget(p, 1)
+        if cur >= 0 and cur < vfs.v_pget(p, 0) {
+            np = vfs.v_name_ptr(p, cur)
+            nl = vfs.v_eget(p, cur, 0)
+            if arch.ar_ext(np) == 1 {
+                act_archive_enter(p)
+                return 1
+            }
+        }
+        return 0
+    }
+    # Backspace inside an archive walks up the member tree
+    if kc == 14 and ctrl == 0 and alt == 0 and vfs.v_arch_on(p) == 1 and ui_shell.ui_cmd_len() == 0 {
+        act_archive_back(p)
+        return 1
+    }
+    # classic function keys now drive the planned-task engine (progress + conflicts)
+    if kc == 59 and ctrl == 0 and alt == 0 {
+        ui_shell.ui_help_toggle()
+        g_act_dirty = 1
+        return 1
+    }
+    if kc == 63 and ctrl == 0 and alt == 0 {
+        act_copy(p)
+        return 1
+    }
+    if kc == 64 and ctrl == 0 and alt == 0 {
+        act_move(p)
+        return 1
+    }
+    if kc == 65 and ctrl == 0 and alt == 0 {
+        act_mkdir_open(p)
+        return 1
+    }
+    if kc == 66 and ctrl == 0 and alt == 0 {
+        act_delete_open(p)
+        return 1
+    }
+    return 0
+}
+
+@no_alloc
+fn act_modal_active() -> i64 = mdl.md_active()
+
+/// Central click/action dispatcher (ids shared with `ui_shell` hit-tests).
+@no_alloc
+fn act_run(a: i64, arg: i64) -> i64 {
+    p = ui_shell.ui_get_state(0)
+    if a == A_NEW_TAB { return act_new_tab(p) }
+    if a == A_CLOSE_TAB { return act_close_tab(p) }
+    if a == A_NEXT_TAB {
+        nav.tabs_next(p)
+        vfs.v_load_preview(p)
+        g_act_dirty = 1
+        return 0
+    }
+    if a == A_PREV_TAB {
+        nav.tabs_prev(p)
+        vfs.v_load_preview(p)
+        g_act_dirty = 1
+        return 0
+    }
+    if a == A_GOTO_TAB { return act_goto_tab(p, arg) }
+    if a == A_RENAME { return act_rename_open(p) }
+    if a == A_DELETE { return act_delete_open(p) }
+    if a == A_COPY { return act_copy(p) }
+    if a == A_MOVE { return act_move(p) }
+    if a == A_MKDIR { return act_mkdir_open(p) }
+    if a == A_FIND { return act_find_open(p) }
+    if a == A_CTX { return act_ctxmenu_open(arg) }
+    if a == A_FILTER { return act_filter_open(p) }
+    if a == A_COMPARE { return act_compare(p) }
+    if a == A_MREN { return act_mren_open(p) }
+    if a == A_SORT_NAME { return act_sort(p, 0) }
+    if a == A_SORT_SIZE { return act_sort(p, 1) }
+    if a == A_SORT_KIND { return act_sort(p, 3) }
+    if a == A_SORT_DATE { return act_sort(p, 2) }
+    if a == A_SORT_NONE { return act_sort_reset(p) }
+    if a == A_HIDDEN { return act_hidden(p) }
+    if a == A_SWAP { return act_swap_panes() }
+    if a == A_SYNC { return act_sync_panes(p) }
+    if a == A_BACK { return act_back(p) }
+    if a == A_FWD { return act_fwd(p) }
+    if a == A_REFRESH { return act_refresh(p) }
+    if a == A_HOTLIST { return act_hotlist_open(p) }
+    if a == A_DRIVES_L { return act_drives_open(0) }
+    if a == A_DRIVES_R { return act_drives_open(1) }
+    if a == A_HOTADD { return act_hotadd_open(p) }
+    if a == A_USERS { return act_usermenu_open(p) }
+    if a == A_TOOLS {
+        ui_shell.ui_set_mode(2)
+        g_act_dirty = 1
+        return 0
+    }
+    if a == A_CONSOLE {
+        ui_shell.ui_set_console(1 - ui_shell.ui_get_state(4))
+        g_act_dirty = 1
+        return 0
+    }
+    if a == A_PALETTE {
+        ui_shell.ui_set_state(p, ui_shell.ui_get_state(1), 1 - ui_shell.ui_get_state(2))
+        g_act_dirty = 1
+        return 0
+    }
+    if a == A_CLIP_COPY { return act_clip_copy(p) }
+    if a == A_INS_NAME { return act_ins_name(p) }
+    if a == A_INS_PATH { return act_ins_path(p) }
+    if a == A_SELMASK { return act_mask_open(p, 1) }
+    if a == A_UNSELMASK { return act_mask_open(p, 0) }
+    if a == A_INVERT {
+        vfs.v_select_invert(p)
+        g_act_dirty = 1
+        return 0
+    }
+    if a == A_SELALL {
+        vfs.v_select_all(p)
+        g_act_dirty = 1
+        return 0
+    }
+    if a == A_SELNONE {
+        vfs.v_select_none(p)
+        g_act_dirty = 1
+        return 0
+    }
+    if a == A_PACK { return act_pack_open(p) }
+    if a == A_UNPACK { return act_unpack_open(p) }
+    if a == A_BROWSE_ARCH { return act_archive_enter(p) }
+    if a == A_GOTO {
+        ui_shell.ui_goto_open(p)
+        g_act_dirty = 1
+        return 0
+    }
+    if a == A_QUIT { return 2 }
+    return 0
+}

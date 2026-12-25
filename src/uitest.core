@@ -1,0 +1,471 @@
+//! End-to-end self-test for the action layer: drives `act_run` / `act_modal_key`
+//! exactly like the event loop does and checks the resulting file-system state.
+//!
+//! Run with:  strata-comander --self-test-ui
+//!
+//! Covers tabs, sorting, hidden dot-files, pane swap/sync, the quick filter,
+//! rename, mkdir, delete-with-confirm, planned copy, select-all, the
+//! command-line insert helpers, archive browsing, find, compare, quick-filter
+//! mask prompts and archive browsing as a virtual directory, including nested
+//! member folders (30 checks).
+
+import std.arena
+import std.file
+import std.fmt
+import std.fs
+import std.sys
+import act
+import arch
+import mdl
+import nav
+import task
+import ui_shell
+import vfs
+
+var g_ut_fail: i64
+var g_ut_pass: i64
+buf _ut_a[1024]
+buf _ut_b[1024]
+buf _ut_c[1024]
+buf _ut_d[64]
+var g_ut_dl: i64
+
+@no_alloc
+fn _ut_chk(id: i64, ok: i64) -> i64 {
+    if ok == 0 {
+        g_ut_fail += 1
+        print("  FAIL ui-step")
+        print(id)
+    } else {
+        g_ut_pass += 1
+    }
+    return ok
+}
+
+@no_alloc
+fn _ut_set(p: i64, s: []u8) -> i64 {
+    n = fmt.finish_cstr(_ut_a.ptr, 1024, fmt.put_str(_ut_a.ptr, 1024, 0, s))
+    vfs.v_set_path_into(p, _ut_a.ptr, n)
+    vfs.v_refresh(p)
+    return n
+}
+
+@no_alloc
+fn _ut_mkdir(s: []u8) -> i64 {
+    fmt.finish_cstr(_ut_c.ptr, 1024, fmt.put_str(_ut_c.ptr, 1024, 0, s))
+    return fs.mkdir_p(_ut_c.ptr, 493)
+}
+
+@no_alloc
+fn _ut_put(dir: []u8, name: []u8, body: []u8) -> i64 {
+    dl = fmt.finish_cstr(_ut_a.ptr, 1024, fmt.put_str(_ut_a.ptr, 1024, 0, dir))
+    nl = fmt.finish_cstr(_ut_b.ptr, 512, fmt.put_str(_ut_b.ptr, 512, 0, name))
+    pos = dl
+    arena.wr8(_ut_a.ptr + pos, 47)
+    pos += 1
+    for i in 0..nl {
+        arena.wr8(_ut_a.ptr + pos, arena.rd8(_ut_b.ptr + i))
+        pos += 1
+    }
+    arena.wr8(_ut_a.ptr + pos, 0)
+    fd = sys.open(_ut_a.ptr, 577, 420)
+    if fd < 0 { return -1 }
+    sys.write(fd, sys.slice_ptr(body), body.len)
+    sys.close(fd)
+    return 0
+}
+
+@no_alloc
+fn _ut_copy_into(dst: i64, lit: []u8) -> i64 {
+    for i in 0..lit.len { arena.wr8(dst + i, lit[i]) }
+    return lit.len
+}
+
+@no_alloc
+fn _ut_cstr_eq(ptr: i64, n: i64, lit: []u8) -> i64 {
+    if n != lit.len { return 0 }
+    for i in 0..n {
+        if arena.rd8(ptr + i) != lit[i] { return 0 }
+    }
+    return 1
+}
+
+/// Types a literal string into the open modal / command line.
+@no_alloc
+fn _ut_type(s: []u8) -> i64 {
+    for i in 0..s.len {
+        act.act_modal_key(0, s[i], 0)
+    }
+    return s.len
+}
+
+@no_alloc
+fn _ut_exists(dir: []u8, name: []u8) -> i64 {
+    dl = fmt.finish_cstr(_ut_a.ptr, 1024, fmt.put_str(_ut_a.ptr, 1024, 0, dir))
+    nl = fmt.finish_cstr(_ut_b.ptr, 512, fmt.put_str(_ut_b.ptr, 512, 0, name))
+    pos = dl
+    arena.wr8(_ut_a.ptr + pos, 47)
+    pos += 1
+    for i in 0..nl {
+        arena.wr8(_ut_a.ptr + pos, arena.rd8(_ut_b.ptr + i))
+        pos += 1
+    }
+    arena.wr8(_ut_a.ptr + pos, 0)
+    return fs.exists(_ut_a.ptr)
+}
+
+@no_alloc
+fn _ut_path_is(p: i64, s: []u8) -> i64 {
+    n = fmt.finish_cstr(_ut_c.ptr, 1024, fmt.put_str(_ut_c.ptr, 1024, 0, s))
+    pl = vfs.v_path_len(p)
+    if pl != n { return 0 }
+    pp = vfs.v_path_ptr(p)
+    for i in 0..pl {
+        if arena.rd8(pp + i) != arena.rd8(_ut_c.ptr + i) { return 0 }
+    }
+    return 1
+}
+
+fn stest_ui() -> i64 {
+    g_ut_fail = 0
+    g_ut_pass = 0
+    fmt.finish_cstr(_ut_c.ptr, 1024, fmt.put_str(_ut_c.ptr, 1024, 0, "/tmp/sc_ui"))
+    fs.rm_rf(_ut_c.ptr)
+    _ut_mkdir("/tmp/sc_ui/l")
+    _ut_mkdir("/tmp/sc_ui/r")
+    _ut_put("/tmp/sc_ui/l", "a.txt", "alpha\n")
+    _ut_put("/tmp/sc_ui/l", "b.txt", "bravo\n")
+    _ut_put("/tmp/sc_ui/l", ".hidden", "h\n")
+    _ut_set(0, "/tmp/sc_ui/l")
+    _ut_set(1, "/tmp/sc_ui/r")
+    ui_shell.ui_set_state(0, 0, 0)
+    # content-search needle "c:al" (shared by the find checks below)
+    g_ut_dl = fmt.finish_cstr(_ut_d.ptr, 64, fmt.put_str(_ut_d.ptr, 64, 0, "c:al"))
+
+    # 1/2. tabs: open two more, jump back, close one
+    act.act_run(1, 0)
+    act.act_run(1, 0)
+    ok_tabs = 0
+    if nav.tabs_count(0) == 3 { ok_tabs = 1 }
+    _ut_chk(1, ok_tabs)
+    act.act_run(5, 0)
+    ok_tab0 = 0
+    if nav.tabs_active(0) == 0 { ok_tab0 = 1 }
+    _ut_chk(2, ok_tab0)
+    act.act_run(2, 0)
+    act.act_run(2, 0)
+    ok_tabs2 = 0
+    if nav.tabs_count(0) == 1 { ok_tabs2 = 1 }
+    _ut_chk(3, ok_tabs2)
+
+    # 4/5. sorting: by size, then toggle direction
+    act.act_run(31, 0)
+    ok_s1 = 0
+    if vfs.v_sort_mode(0) == 1 { ok_s1 = 1 }
+    _ut_chk(4, ok_s1)
+    d1 = vfs.v_sort_desc(0)
+    act.act_run(31, 0)
+    ok_s2 = 0
+    if vfs.v_sort_desc(0) != d1 { ok_s2 = 1 }
+    _ut_chk(5, ok_s2)
+    act.act_run(34, 0)
+
+    # 6. dot-files toggle
+    h1 = vfs.v_hide_dot(0)
+    act.act_run(40, 0)
+    ok_h = 0
+    if vfs.v_hide_dot(0) != h1 { ok_h = 1 }
+    _ut_chk(6, ok_h)
+    act.act_run(40, 0)
+
+    # 7. select all
+    vfs.v_select_none(0)
+    act.act_run(73, 0)
+    ok_sa = 0
+    if vfs.v_sel_cnt(0) >= 2 { ok_sa = 1 }
+    _ut_chk(7, ok_sa)
+    vfs.v_select_none(0)
+
+    # 8. swap panes
+    act.act_run(41, 0)
+    ok_sw = 0
+    if _ut_path_is(0, "/tmp/sc_ui/r") == 1 and _ut_path_is(1, "/tmp/sc_ui/l") == 1 { ok_sw = 1 }
+    _ut_chk(8, ok_sw)
+    act.act_run(41, 0)
+
+    # 9. sync opposite panel
+    act.act_run(42, 0)
+    ok_sync = 0
+    if _ut_path_is(1, "/tmp/sc_ui/l") == 1 { ok_sync = 1 }
+    _ut_chk(9, ok_sync)
+
+    # 10. quick filter narrows the list, clearing restores it
+    cnt_all = vfs.v_pget(0, 0)
+    vfs.v_set_filter(0, sys.slice_ptr(_ut_c[0..64]), fmt.finish_cstr(_ut_c.ptr, 64, fmt.put_str(_ut_c.ptr, 64, 0, "a")))
+    vfs.v_refresh(0)
+    cnt_f = vfs.v_pget(0, 0)
+    ok_f = 0
+    if cnt_f < cnt_all { ok_f = 1 }
+    _ut_chk(10, ok_f)
+    vfs.v_filter_clear(0)
+    vfs.v_refresh(0)
+    ok_f2 = 0
+    if vfs.v_pget(0, 0) == cnt_all { ok_f2 = 1 }
+    _ut_chk(11, ok_f2)
+
+    # 12/13. rename through the modal prompt
+    vfs.v_select_by_name(0, "b.txt")
+    act.act_run(10, 0)
+    ok_rm = 0
+    if mdl.md_kind() == 1 { ok_rm = 1 }
+    _ut_chk(12, ok_rm)
+    seed = mdl.md_len()
+    for i in 0..seed { act.act_modal_key(14, 0, 0) }
+    _ut_type("c.txt")
+    act.act_modal_key(28, 0, 0)
+    vfs.v_refresh(0)
+    ok_rm2 = 0
+    if _ut_exists("/tmp/sc_ui/l", "c.txt") == 1 and _ut_exists("/tmp/sc_ui/l", "b.txt") == 0 { ok_rm2 = 1 }
+    _ut_chk(13, ok_rm2)
+
+    # 14. mkdir through the modal prompt
+    act.act_run(14, 0)
+    seed = mdl.md_len()
+    for i in 0..seed { act.act_modal_key(14, 0, 0) }
+    _ut_type("newdir")
+    act.act_modal_key(28, 0, 0)
+    vfs.v_refresh(0)
+    ok_mk = 0
+    if _ut_exists("/tmp/sc_ui/l", "newdir") == 1 { ok_mk = 1 }
+    _ut_chk(14, ok_mk)
+
+    # 15/16. delete with confirmation (task engine)
+    vfs.v_select_by_name(0, "c.txt")
+    act.act_run(11, 0)
+    ok_dl = 0
+    if mdl.md_kind() == 3 { ok_dl = 1 }
+    _ut_chk(15, ok_dl)
+    act.act_modal_key(0, 121, 0)
+    task.task_run_all()
+    vfs.v_refresh(0)
+    ok_dl2 = 0
+    if _ut_exists("/tmp/sc_ui/l", "c.txt") == 0 { ok_dl2 = 1 }
+    _ut_chk(16, ok_dl2)
+
+    # 17/18. planned copy of the cursor entry into the other panel
+    _ut_set(1, "/tmp/sc_ui/r")
+    vfs.v_select_by_name(0, "a.txt")
+    act.act_run(12, 0)
+    task.task_run_all()
+    vfs.v_refresh(1)
+    ok_cp = 0
+    if _ut_exists("/tmp/sc_ui/r", "a.txt") == 1 { ok_cp = 1 }
+    _ut_chk(17, ok_cp)
+
+    # 19. insert cursor name into the command line
+    ui_shell.ui_cmd_clear()
+    vfs.v_select_by_name(0, "a.txt")
+    act.act_run(62, 0)
+    ok_ins = 0
+    if ui_shell.ui_cmd_len() >= 5 { ok_ins = 1 }
+    _ut_chk(18, ok_ins)
+    ui_shell.ui_cmd_clear()
+
+    # 19-22. an archive behaves like a directory: Enter opens it, Enter on a member
+    # extracts it into the opposite panel, Backspace leaves the archive again
+    _ut_set(0, "/tmp/sc_ui/l")
+    _ut_set(1, "/tmp/sc_ui/r")
+    fmt.finish_cstr(_ut_a.ptr, 1024, fmt.put_str(_ut_a.ptr, 1024, 0, "/tmp/sc_ui/l/pack.zip"))
+    arch.ar_create_begin(_ut_a.ptr)
+    fmt.finish_cstr(_ut_b.ptr, 1024, fmt.put_str(_ut_b.ptr, 1024, 0, "/tmp/sc_ui/l/a.txt"))
+    nlen = fmt.finish_cstr(_ut_c.ptr, 64, fmt.put_str(_ut_c.ptr, 64, 0, "a.txt"))
+    arch.ar_create_add(_ut_b.ptr, _ut_c.ptr, nlen)
+    arch.ar_create_end()
+    vfs.v_refresh(0)
+    vfs.v_select_by_name(0, "pack.zip")
+    act.act_key(28, 0, 0, 0, 0, 0)
+    ok_arc = 0
+    if vfs.v_arch_on(0) == 1 { ok_arc = 1 }
+    _ut_chk(19, ok_arc)
+    vfs.v_select_none(0)
+    ok_arc2 = 0
+    if vfs.v_select_by_name(0, "a.txt") >= 0 { ok_arc2 = 1 }
+    _ut_chk(20, ok_arc2)
+    act.act_key(28, 0, 0, 0, 0, 0)
+    ok_arc3 = 0
+    if _ut_exists("/tmp/sc_ui/r", "a.txt") == 1 { ok_arc3 = 1 }
+    _ut_chk(21, ok_arc3)
+    act.act_key(14, 0, 0, 0, 0, 0)
+    ok_arc4 = 0
+    if vfs.v_arch_on(0) == 0 and vfs.v_pget(0, 0) >= 1 { ok_arc4 = 1 }
+    _ut_chk(22, ok_arc4)
+
+    # 23/24. find by name and by content produce a result list
+    _ut_set(0, "/tmp/sc_ui/l")
+    act.act_find_open(0)
+    act.act_modal_key(0, 97, 0)
+    act.act_modal_key(28, 0, 0)
+    ok_find = 0
+    if mdl.md_kind() == 2 and mdl.md_cnt() >= 1 { ok_find = 1 }
+    _ut_chk(23, ok_find)
+    mdl.md_close()
+    act.act_find_open(0)
+    for i in 0..g_ut_dl { act.act_modal_key(0, arena.rd8(_ut_d.ptr + i), 0) }
+    act.act_modal_key(28, 0, 0)
+    ok_find2 = 0
+    if mdl.md_kind() == 2 and mdl.md_cnt() >= 1 { ok_find2 = 1 }
+    _ut_chk(24, ok_find2)
+    mdl.md_close()
+
+    # 25. directory compare opens its result list
+    _ut_set(0, "/tmp/sc_ui/l")
+    _ut_set(1, "/tmp/sc_ui/r")
+    act.act_run(23, 0)
+    ok_cmp = 0
+    if mdl.md_kind() == 2 { ok_cmp = 1 }
+    _ut_chk(25, ok_cmp)
+    mdl.md_close()
+
+    # 26. quick-filter prompt applies the typed text (not an empty string)
+    _ut_set(0, "/tmp/sc_ui/l")
+    vfs.v_filter_clear(0)
+    act.act_filter_open(0)
+    act.act_modal_key(0, 97, 0)
+    act.act_modal_key(28, 0, 0)
+    ok_flt = 0
+    if vfs.v_filter_len(0) == 1 { ok_flt = 1 }
+    _ut_chk(26, ok_flt)
+    vfs.v_filter_clear(0)
+    vfs.v_refresh(0)
+
+    # 27. select-mask prompt selects by the typed pattern
+    vfs.v_select_none(0)
+    act.act_mask_open(0, 1)
+    name_p = _ut_c.ptr
+    mlen = fmt.finish_cstr(name_p, 64, fmt.put_str(name_p, 64, 0, "*.txt"))
+    for i in 0..mlen { act.act_modal_key(0, arena.rd8(name_p + i), 0) }
+    act.act_modal_key(28, 0, 0)
+    ok_msk = 0
+    if vfs.v_sel_cnt(0) >= 1 { ok_msk = 1 }
+    _ut_chk(27, ok_msk)
+    vfs.v_select_none(0)
+
+    # 28/29. nested folders inside an archive: Enter descends, Backspace returns
+    _ut_mkdir("/tmp/sc_ui/l/docs")
+    _ut_put("/tmp/sc_ui/l/docs", "inner.txt", "nested\n")
+    _ut_put("/tmp/sc_ui/l", "top.txt", "top\n")
+    fmt.finish_cstr(_ut_a.ptr, 1024, fmt.put_str(_ut_a.ptr, 1024, 0, "/tmp/sc_ui/l/deep.zip"))
+    arch.ar_create_begin(_ut_a.ptr)
+    fmt.finish_cstr(_ut_b.ptr, 1024, fmt.put_str(_ut_b.ptr, 1024, 0, "/tmp/sc_ui/l/docs/inner.txt"))
+    nlen = fmt.finish_cstr(_ut_c.ptr, 128, fmt.put_str(_ut_c.ptr, 128, 0, "docs/inner.txt"))
+    arch.ar_create_add(_ut_b.ptr, _ut_c.ptr, nlen)
+    fmt.finish_cstr(_ut_b.ptr, 1024, fmt.put_str(_ut_b.ptr, 1024, 0, "/tmp/sc_ui/l/top.txt"))
+    nlen = fmt.finish_cstr(_ut_c.ptr, 128, fmt.put_str(_ut_c.ptr, 128, 0, "top.txt"))
+    arch.ar_create_add(_ut_b.ptr, _ut_c.ptr, nlen)
+    arch.ar_create_end()
+    vfs.v_refresh(0)
+    vfs.v_select_by_name(0, "deep.zip")
+    act.act_key(28, 0, 0, 0, 0, 0)
+    ok_d1 = 0
+    if vfs.v_arch_on(0) == 1 and vfs.v_select_by_name(0, "docs") >= 0 { ok_d1 = 1 }
+    _ut_chk(28, ok_d1)
+    act.act_key(28, 0, 0, 0, 0, 0)
+    ok_d2 = 0
+    if vfs.v_select_by_name(0, "inner.txt") >= 0 { ok_d2 = 1 }
+    _ut_chk(29, ok_d2)
+    act.act_key(14, 0, 0, 0, 0, 0)
+    ok_d3 = 0
+    if vfs.v_select_by_name(0, "top.txt") >= 0 and vfs.v_arch_on(0) == 1 { ok_d3 = 1 }
+    _ut_chk(30, ok_d3)
+    act.act_key(14, 0, 0, 0, 0, 0)
+    vfs.v_select_none(0)
+
+    # 31/32. clipboard payload decoding (uri-list from a file manager, CRLF plain text)
+    payload = "file:///tmp/a%20b.txt\r\nfile:///tmp/c.txt\r\n"
+    plen = _ut_copy_into(_ut_a.ptr, payload)
+    clip.clip_decode(_ut_a.ptr, plen, 1)
+    ok_clip = 0
+    if clip.clip_len() == 23 and _ut_cstr_eq(clip.clip_ptr(), clip.clip_len(), "/tmp/a b.txt /tmp/c.txt") == 1 { ok_clip = 1 }
+    _ut_chk(31, ok_clip)
+    payload2 = "line one\r\nline two"
+    plen2 = _ut_copy_into(_ut_a.ptr, payload2)
+    clip.clip_decode(_ut_a.ptr, plen2, 0)
+    ok_clip2 = 0
+    if clip.clip_len() == 17 and _ut_cstr_eq(clip.clip_ptr(), clip.clip_len(), "line one\nline two") == 1 { ok_clip2 = 1 }
+    _ut_chk(32, ok_clip2)
+
+    # 33. the right-hand pane can browse an archive independently of the left one
+    _ut_set(0, "/tmp/sc_ui/l")
+    _ut_set(1, "/tmp/sc_ui/l")
+    vfs.v_select_by_name(1, "pack.zip")
+    act.act_archive_enter(1)
+    ok_r = 0
+    if vfs.v_arch_on(1) == 1 and vfs.v_arch_on(0) == 0 { ok_r = 1 }
+    _ut_chk(33, ok_r)
+    act.act_archive_back(1)
+    vfs.v_select_none(1)
+    vfs.v_select_none(0)
+
+    # 34. recursive directory deletion with nested subdirectories & sibling files
+    _ut_mkdir("/tmp/sc_ui/l/deltree")
+    _ut_mkdir("/tmp/sc_ui/l/deltree/sub1")
+    _ut_mkdir("/tmp/sc_ui/l/deltree/sub1/deep")
+    _ut_mkdir("/tmp/sc_ui/l/deltree/sub2")
+    _ut_put("/tmp/sc_ui/l/deltree", "root.txt", "r\n")
+    _ut_put("/tmp/sc_ui/l/deltree/sub1", "b.txt", "b\n")
+    _ut_put("/tmp/sc_ui/l/deltree/sub1/deep", "a.txt", "a\n")
+    _ut_put("/tmp/sc_ui/l/deltree/sub2", "c.txt", "c\n")
+    vfs.v_refresh(0)
+    vfs.v_select_by_name(0, "deltree")
+    act.act_delete_open(0)
+    act.act_confirm_key(121)
+    loop task.task_active() == 1 { task.task_step() }
+    vfs.v_refresh(0)
+    ok_deltree = 0
+    if _ut_exists("/tmp/sc_ui/l", "deltree") == 0 and vfs.v_select_by_name(0, "deltree") < 0 { ok_deltree = 1 }
+    _ut_chk(34, ok_deltree)
+
+    # 35. Ctrl+F2 drives/devices + favorites switcher for right pane
+    act.act_key(60, 1, 0, 0, 0, 0)
+    ok_drv = 0
+    if mdl.md_active() == 2 and mdl.md_sub() == 29 and mdl.md_arg() == 1 and mdl.md_cnt() >= 2 {
+        # pick first mount entry (e.g. /) -> switches RIGHT pane (1)
+        act.act_list_pick(0)
+        if mdl.md_active() == 0 and vfs.v_path_len(1) > 0 { ok_drv = 1 }
+    } else {
+        mdl.md_close()
+    }
+    _ut_chk(35, ok_drv)
+
+    # 36-39. Prawy przycisk (PPM, evdev 273) na wierszu pliku otwiera menu kontekstowe
+    _ut_set(0, "/tmp/sc_ui/l")
+    vfs.v_select_by_name(0, "a.txt")
+    act.act_run(95, 0 * 4096 + vfs.v_pget(0, 1))
+    ok_m = 0
+    if mdl.md_active() != 0 and mdl.md_cnt() == 8 { ok_m = 1 }
+    _ut_chk(36, ok_m)
+    mdl.md_set_sel(4)
+    act.act_list_pick(0)
+    ok_m2 = 0
+    if mdl.md_active() != 0 and mdl.md_sub() == mdl.MD_P_RENAME { ok_m2 = 1 }
+    _ut_chk(37, ok_m2)
+    mdl.md_close()
+    act.act_run(95, 0 * 4096 + vfs.v_pget(0, 1))
+    mdl.md_set_sel(0)
+    act.act_list_pick(0)
+    ok_m3 = 0
+    if mdl.md_active() == 0 { ok_m3 = 1 }
+    _ut_chk(38, ok_m3)
+    rq = ui_shell.ui_handle_click_btn(5, 5, 9000, 273)
+    ok_m4 = 0
+    if rq == 0 and mdl.md_active() == 0 { ok_m4 = 1 }
+    _ut_chk(39, ok_m4)
+
+    if g_ut_fail == 0 {
+        print("self-test-ui: PASS (tabs + sort + hidden + swap + sync + filter + rename + mkdir + delete-tree + copy + insert + archive-vfs + find + compare + mask + nested + clipboard + right-pane + drives + context-menu)")
+        return 0
+    }
+    print("self-test-ui: FAIL")
+    print(g_ut_fail)
+    return 1
+}

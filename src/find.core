@@ -1,0 +1,295 @@
+//! Recursive file finder (Alt+F7): name masks / substrings and optional content grep.
+//! Pure STRATA, static result table, no heap and no libc.
+
+import std.arena
+import std.fs
+import std.sys
+import vfs
+
+const FIND_MAX = 256
+
+buf _fd_paths[131072]
+buf _fd_dents[278528]
+buf _fd_stat[144]
+buf _fd_walk[65536]
+buf _fd_pat[128]
+buf _fd_mask[128]
+buf _fd_buf[65536]
+
+table fdr[256] {
+    plen: i64
+    tag: i64
+}
+
+var g_fd_cnt, g_fd_scanned, g_fd_trunc, g_fd_plen, g_fd_content: i64
+var g_fd_mask_plen: i64
+
+@no_alloc
+fn _fd_entry_ptr(i: i64) -> i64 {
+    sl = _fd_paths[0..131072]
+    return sys.slice_ptr(sl) + i * 512
+}
+
+@no_alloc fn find_count() -> i64 = g_fd_cnt
+@no_alloc fn find_scanned() -> i64 = g_fd_scanned
+@no_alloc fn find_trunc() -> i64 = g_fd_trunc
+@no_alloc fn find_path_ptr(i: i64) -> i64 = _fd_entry_ptr(i)
+@no_alloc fn find_path_len(i: i64) -> i64 = fdr.plen[i]
+
+@no_alloc
+fn _fd_len(p: i64) -> i64 {
+    i = 0
+    loop i < 1000 and arena.rd8(p + i) != 0 { i += 1 }
+    return i
+}
+
+@no_alloc
+fn _fd_copy(src: i64, dst: i64, cap: i64) -> i64 {
+    n = _fd_len(src)
+    if n > cap - 1 { n = cap - 1 }
+    for i in 0..n { arena.wr8(dst + i, arena.rd8(src + i)) }
+    arena.wr8(dst + n, 0)
+    return n
+}
+
+@no_alloc
+fn _fd_glob(ptr: i64, n: i64, pat: i64, pl: i64) -> i64 {
+    i = 0
+    j = 0
+    star = -1
+    mi = 0
+    loop i < n {
+        if j < pl and arena.rd8(pat + j) == 63 {
+            i += 1
+            j += 1
+            continue
+        }
+        if j < pl and vfs.v_contains_ci(ptr + i, 1, pat + j, 1) == 1 {
+            i += 1
+            j += 1
+            continue
+        }
+        if j < pl and arena.rd8(pat + j) == 42 {
+            star = j
+            j += 1
+            mi = i
+            continue
+        }
+        if star >= 0 {
+            j = star + 1
+            mi += 1
+            i = mi
+            continue
+        }
+        return 0
+    }
+    loop j < pl and arena.rd8(pat + j) == 42 { j += 1 }
+    if j >= pl { return 1 }
+    return 0
+}
+
+@no_alloc
+fn _fd_has_wild(pat: i64, pl: i64) -> i64 {
+    for i in 0..pl {
+        if arena.rd8(pat + i) == 42 or arena.rd8(pat + i) == 63 { return 1 }
+    }
+    return 0
+}
+
+@no_alloc
+fn _fd_match_pat(np: i64, nl: i64, pat: i64, plen: i64) -> i64 {
+    if plen <= 0 { return 1 }
+    if _fd_has_wild(pat, plen) == 1 { return _fd_glob(np, nl, pat, plen) }
+    return vfs.v_contains_ci(np, nl, pat, plen)
+}
+
+fn _fd_name_match(np: i64, nl: i64) -> i64 {
+    # an explicit name mask always wins
+    if g_fd_mask_plen > 0 { return _fd_match_pat(np, nl, _fd_mask.ptr, g_fd_mask_plen) }
+    # content search without a name mask accepts every file name
+    if g_fd_content == 1 { return 1 }
+    return _fd_match_pat(np, nl, _fd_pat.ptr, g_fd_plen)
+}
+
+fn find_set_mask(ptr: i64, len: i64) -> i64 {
+    g_fd_mask_plen = _fd_copy(ptr, _fd_mask.ptr, 128)
+    if len >= 0 { g_fd_mask_plen = len }
+    if g_fd_mask_plen > 120 { g_fd_mask_plen = 120 }
+    arena.wr8(_fd_mask.ptr + g_fd_mask_plen, 0)
+    return g_fd_mask_plen
+}
+
+fn find_clear_mask() -> i64 {
+    g_fd_mask_plen = 0
+    arena.wr8(_fd_mask.ptr, 0)
+    return 0
+}
+
+@no_alloc
+fn _fd_content_match(path: i64, plen: i64) -> i64 {
+    # name matched already: with content search disabled this entry is a hit
+    if g_fd_content == 0 { return 1 }
+    fd = sys.open(path, 0, 0)
+    if fd < 0 { return 0 }
+    bp = sys.slice_ptr(_fd_buf[0..65536])
+    nr = sys.read(fd, bp, 65536)
+    sys.close(fd)
+    if nr <= 0 { return 0 }
+    if g_fd_plen <= 0 { return 0 }
+    return vfs.v_contains_ci(bp, nr, _fd_pat.ptr, g_fd_plen)
+}
+
+# Per-depth path scratch buffer so recursive walks never clobber their parent.
+@no_alloc
+fn _fd_dp(depth: i64) -> i64 {
+    sl = _fd_dents[0..278528]
+    return sys.slice_ptr(sl) + depth * 16384
+}
+
+@no_alloc
+fn _fd_wp(depth: i64) -> i64 {
+    sl = _fd_walk[0..65536]
+    return sys.slice_ptr(sl) + depth * 1024
+}
+
+@no_alloc
+fn _fd_add(path: i64, plen: i64, tag: i64) -> i64 {
+    if g_fd_cnt >= FIND_MAX {
+        g_fd_trunc = 1
+        return -1
+    }
+    fdr.plen[g_fd_cnt] = _fd_copy(path, _fd_entry_ptr(g_fd_cnt), 512)
+    fdr.tag[g_fd_cnt] = tag
+    g_fd_cnt += 1
+    return g_fd_cnt
+}
+
+@no_alloc
+fn _fd_walk(dir: i64, depth: i64) -> i64 {
+    if depth > 16 { return 0 }
+    dp = _fd_dp(depth)
+    ssl = _fd_stat[0..144]
+    sp = sys.slice_ptr(ssl)
+    fd = sys.open(dir, 65536, 0)
+    if fd < 0 { return 0 }
+    loop 1 == 1 {
+        nr = sys.getdents64(fd, dp, 16384)
+        if nr <= 0 { break }
+        off = 0
+        loop off < nr {
+            reclen = fs.rd_u16(dp + off + 16)
+            if reclen <= 0 { break }
+            np = dp + off + 19
+            nl = _fd_len(np)
+            skip = 0
+            if nl == 0 { skip = 1 }
+            if nl == 1 and arena.rd8(np) == 46 { skip = 1 }
+            if nl == 2 and arena.rd8(np) == 46 and arena.rd8(np + 1) == 46 { skip = 1 }
+            if skip == 0 {
+                cp = _fd_wp(depth + 1)
+                dl = _fd_len(dir)
+                for i in 0..dl { arena.wr8(cp + i, arena.rd8(dir + i)) }
+                pos = dl
+                if pos > 0 and arena.rd8(cp + pos - 1) != 47 {
+                    arena.wr8(cp + pos, 47)
+                    pos += 1
+                }
+                for i in 0..nl {
+                    if pos < 1000 {
+                        arena.wr8(cp + pos, arena.rd8(np + i))
+                        pos += 1
+                    }
+                }
+                arena.wr8(cp + pos, 0)
+                mode = 0
+                sz = 0
+                if sys.lstat(cp, sp) == 0 {
+                    mode = fs.rd_u32(sp + 24)
+                    sz = atomic_size(sp)
+                }
+                ft = mode & 61440
+                g_fd_scanned += 1
+                if g_fd_scanned > 60000 { g_fd_trunc = 1 }
+                if g_fd_trunc == 0 or g_fd_cnt < FIND_MAX {
+                    if ft == 32768 {
+                        if _fd_name_match(np, nl) == 1 {
+                            if _fd_content_match(cp, pos) == 1 { _fd_add(cp, pos, sz) }
+                        }
+                    } else if ft == 16384 {
+                        if g_fd_content == 0 and _fd_name_match(np, nl) == 1 { _fd_add(cp, pos, -1) }
+                        if g_fd_content == 1 and g_fd_mask_plen > 0 and _fd_name_match(np, nl) == 1 { _fd_add(cp, pos, -1) }
+                        if g_fd_trunc == 0 { _fd_walk(cp, depth + 1) }
+                    } else if ft == 40960 {
+                        if _fd_name_match(np, nl) == 1 { _fd_add(cp, pos, -2) }
+                    }
+                }
+            }
+            off += reclen
+        }
+    }
+    sys.close(fd)
+    return 0
+}
+
+@no_alloc
+fn atomic_size(stat_ptr: i64) -> i64 {
+    return fs.rd_u32(stat_ptr + 48) | (fs.rd_u32(stat_ptr + 52) << 32)
+}
+
+/// Runs a search rooted at `root` (cstring) using `pat` (cstring).  `content` = 1
+/// additionally greps the file bodies (first 64 KB) for the same pattern.
+@no_alloc
+fn find_run(root: i64, pat: i64, pat_len: i64, content: i64) -> i64 {
+    g_fd_cnt = 0
+    g_fd_scanned = 0
+    g_fd_trunc = 0
+    g_fd_content = content
+    g_fd_plen = _fd_copy(pat, _fd_pat.ptr, 128)
+    if pat_len >= 0 { g_fd_plen = pat_len }
+    if g_fd_plen > 120 { g_fd_plen = 120 }
+    arena.wr8(_fd_pat.ptr + g_fd_plen, 0)
+    _fd_walk(root, 0)
+    return g_fd_cnt
+}
+
+@no_alloc fn find_content_mode() -> i64 = g_fd_content
+
+# Splits a result path into "<dir>" (returned length) and prints nothing; the caller
+# opens the returned directory pointer and selects the trailing name.
+@no_alloc
+fn find_split_dir(i: i64, dst: i64, cap: i64) -> i64 {
+    p = _fd_entry_ptr(i)
+    n = fdr.plen[i]
+    cut = 0
+    for k in 0..n {
+        if arena.rd8(p + k) == 47 { cut = k }
+    }
+    m = cut
+    if m == 0 { m = 1 }
+    if m > cap - 1 { m = cap - 1 }
+    for k in 0..m { arena.wr8(dst + k, arena.rd8(p + k)) }
+    arena.wr8(dst + m, 0)
+    return m
+}
+
+@no_alloc
+fn find_base_ptr(i: i64) -> i64 {
+    p = _fd_entry_ptr(i)
+    n = fdr.plen[i]
+    cut = 0
+    for k in 0..n {
+        if arena.rd8(p + k) == 47 { cut = k }
+    }
+    return p + cut + 1
+}
+
+@no_alloc
+fn find_base_len(i: i64) -> i64 {
+    p = _fd_entry_ptr(i)
+    n = fdr.plen[i]
+    cut = 0
+    for k in 0..n {
+        if arena.rd8(p + k) == 47 { cut = k }
+    }
+    return n - cut - 1
+}

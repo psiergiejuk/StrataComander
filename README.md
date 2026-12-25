@@ -2,17 +2,30 @@
 
 A dual-pane native file manager written in **pure STRATA** (zero `libc`, zero GTK/Qt/libwayland), rendering via XRGB8888 software framebuffer directly over **Wayland** (`std.wayland`) with headless PPM export and automated self-tests.
 
-## Layout (`src/`, 9 files, `4,276` lines)
+## Layout (`src/`, 22 modules, `11,779` lines)
 
 | File | Lines | Responsibility |
 | --- | ---: | --- |
-| `src/main.core` | 626 | CLI parsing, Wayland lifecycle, event loop, self-tests |
-| `src/ui_shell.core` | 1,477 | Dual-pane UI, command palette, quick-view, inspector, mouse hit-testing |
-| `src/ops.core` | 1,015 | File operations (mkdir, copy, move, delete) and process view actions |
-| `src/vfs.core` | 582 | Directory listing, sorting, metadata, filesystem helpers |
+| `src/ui_shell.core` | 2,367 | Dual-pane UI, tab strip, sortable headers, overlays (modal/progress/help), hit-testing |
+| `src/ops.core` | 1,551 | Shell runner, `strcomander.toml` parsing, tools pane, palette items |
+| `src/act.core` | 1,400 | Action layer — every shortcut, click and menu entry ends up here |
+| `src/vfs.core` | 1,107 | Directory listing, sorting, filtering, selection, metadata |
+| `src/main.core` | 971 | CLI parsing, Wayland lifecycle, event loop, self-test hooks |
+| `src/task.core` | 602 | Planned file operations, progress, conflict resolution |
+| `src/arch.core` | 570 | zip / tar / tar.gz reader, stored-zip writer, extraction |
+| `src/mren.core` | 356 | Multi-Rename engine with live preview |
+| `src/stest.core` | 355 | Engine self-test (28 checks) |
+| `src/find.core` | 295 | Recursive find by name and by content |
+| `src/nav.core` | 260 | Tabs and per-pane directory history |
+| `src/uitest.core` | 259 | End-to-end action self-test (18 checks) |
+| `src/mdl.core` | 241 | Modal engine: prompt / pick-list / confirm |
+| `src/keys.core` | 220 | Keymap profiles (`hybrid`/`mc`/`tc`) and key predicates |
 | `src/editor.core` | 220 | Built-in text viewer/editor |
-| `src/fb.core` | 158 | XRGB8888 framebuffer drawing primitives (`fb_box`, text, layout) |
+| `src/img_view.core` | 372 | Native image preview (PNG/JPEG/GIF/BMP/PPM/TGA) |
+| `src/cmpr.core` | 207 | Directory compare and file diff |
+| `src/fb.core` | 158 | XRGB8888 framebuffer drawing primitives |
 | `src/icons.core` | 146 | `.rodata` nibble-packed bitmap icons |
+| `src/clip.core` | 169 | Clipboard buffer + Wayland publish/paste |
 | `src/theme.core` | 41 | Palette and theme colors |
 | `src/font8x16.core` | 11 | Embedded 8×16 bitmap font wrapper |
 
@@ -23,6 +36,20 @@ Requires the companion [`Strata`](../Strata) toolchain (`build/strata` or `bin/s
 ```bash
 ../Strata/build/strata build src/main.core -o build/strata-comander --release
 ```
+
+## Mouse: left & right click
+
+- **Left click** — select a row in either pane (double click opens the file in the editor /
+  QuickView, as before). Clicks on tabs, headers, pills and the palette work unchanged.
+- **Right click (evdev 273) on a file row** — selects that row and opens the *File actions*
+  menu: Open in QuickView, Edit in editor [F4], Copy [F5], Move [F6], Rename [F2], Delete [F8],
+  New folder [F7], Find in files [Ctrl+F]. Every item calls the same action function as its
+  keyboard shortcut (one source of truth, no duplicated logic); `Enter` runs, `Esc` closes.
+  Right click outside a row (background, header, empty pane) opens nothing.
+- Plumbing: `std.wayland.last_button()` already reports the evdev code, so no toolchain change was
+  needed; `ui_shell.ui_handle_click_btn(mx, my, now, btn)` takes the button, and the old
+  `ui_handle_click(mx, my, now)` stays as an alias with `btn = 272` so every existing self-test
+  keeps working.
 
 ## Headless Rendering & Self-Tests
 
@@ -39,22 +66,82 @@ When `WAYLAND_DISPLAY` is not set, render headlessly to PPM or run built-in test
 ./build/strata-comander --self-test-mouse --left tests --right tests
 ./build/strata-comander --self-test-mouse --left tests --right tests --width 1600 --height 900
 
-# Built-in file-ops verification (mkdir + copy + delete)
+# Built-in file-ops verification (mkdir + copy + delete) — needs an EMPTY --right dir
 ./build/strata-comander --self-test-ops --left /tmp/l --right /tmp/r --select demo.txt
 
 # Built-in Round 44 verification (Quick-View scroll+auto-focus + MC cmdbar + recursive dir copy + guards)
+# fixtures: --left needs a 100+ line long.txt and a copy_src/ directory, --right must be empty
 ./build/strata-comander --self-test-r44 --left /tmp/src --right /tmp/dst --select long.txt
+
+# Engine self-test: tabs, sorting, filters, masks, rename, mren, compare, diff, find,
+# copy/delete tasks, zip+tar round trips, hotlist, keymap profiles, modals (28 checks)
+./build/strata-comander --self-test-r45
+
+# End-to-end action self-test: drives the real action layer and verifies the files
+# on disk (tabs, sort, hidden, swap, sync, filter, rename, mkdir, delete, copy, insert)
+./build/strata-comander --self-test-ui
 ```
+
+### One-shot test run
+
+```bash
+./tests/run-self-tests.sh          # builds fixtures, runs r45 + ui + mouse + ops + r44
+```
+
+### Screenshots
+
+`shots/` holds current reference renders (`dual-pane.png`, `help-cheatsheet.png`,
+`rename-prompt.png`, `delete-confirm.png`, `find-files.png`, `hotlist.png`,
+`user-menu.png`, `archive-vfs.png`), all produced headlessly with `--show-overlay` + `--dump-ppm`.
+
+### Overlay screenshots for visual review
+
+```bash
+# rename prompt / find dialog / delete confirmation / hotlist / user menu / F1 cheat sheet
+./build/strata-comander --left /tmp --right ~ --show-overlay rename --dump-ppm /tmp/rename.ppm
+./build/strata-comander --left /tmp --right ~ --show-overlay help   --dump-ppm /tmp/help.ppm
+./build/strata-comander --left /tmp/az --right /tmp/az/right --select pack.zip \
+  --show-overlay archive --dump-ppm /tmp/archive.ppm   # archive browsing
+```
+
+### Shell integration
+
+```bash
+# mc -P equivalent: the active panel's directory is written to the given file
+./build/strata-comander --printwd-file /tmp/pwd && cd "$(cat /tmp/pwd)"
+```
+
+**Full documentation of every feature and keybinding lives in [`docs/MANUAL.md`](docs/MANUAL.md).**
 
 ### Everyday Controls
 
 - **Quick-View / Image Preview (`Alt+F3`, `F3`, `Ctrl+Q`, or `View`):** opens the preview in the opposite pane (replacing the old `Shift+Enter` toggle). Text/code/hex previews auto-focus so `Up`/`Down`/`PgUp`/`PgDn`/`Home`/`End`/`Left`/`Right` and the mouse wheel scroll the file; press `Tab` to return focus to the file panel, `Esc`/`Alt+F3`/`F3` to close.
-  - **Native Image Preview** (zero-libc via `std.image` + `std.jpeg`): renders **JPEG** (Baseline/Sequential `SOF0`/`SOF1`, grayscale & YCbCr `4:4:4`/`4:2:2`/`4:2:0`/`4:4:0`/`4:1:1`, `DRI`/`RST`), **PNG**, **BMP** (24/32-bit), **PPM**, **PGM**, and **TGA** (24/32-bit) scaled with preserved aspect ratio, alpha checkerboard for transparency, and format/dimension/fit metadata. Progressive JPEG (`SOF2`) reports parsed dimensions clearly; **SVG** previews source lines. `Up`/`Down` stay in the file panel so you can step through images directly.
+  - **Native Image Preview** (zero-libc via `std.image` + `std.png` + `std.jpeg` + `std.gif`): renders **JPEG** (Baseline/Sequential `SOF0`/`SOF1`, grayscale & YCbCr `4:4:4`/`4:2:2`/`4:2:0`/`4:4:0`/`4:1:1`, `DRI`/`RST`), **PNG** (1/2/4/8/16-bit, `PLTE` indexed, `tRNS` transparency, Adam7 interlace), **GIF** (`GIF87a`/`GIF89a`, LZW, transparency, interlace, frame count for animated GIFs), **BMP** (24/32-bit), **PPM**, **PGM**, and **TGA** (24/32-bit) scaled with preserved aspect ratio, alpha checkerboard for transparency, and format/dimension/fit metadata. Progressive JPEG (`SOF2`) reports parsed dimensions clearly; **SVG** previews source lines. `Up`/`Down` stay in the file panel so you can step through images directly.
 - **Editor in Opposite Pane (`Alt+F4`) / Fullscreen (`F4`):** `Alt+F4` opens the built-in editor in the opposite pane (mirroring `Alt+F3` Quick-View); `F4` opens it fullscreen; `Alt+F3` switches directly from the editor back to Quick-View; `Esc` closes. *(Note: some Wayland/X11 window managers intercept `Alt+F4` to close the window unless rebound in WM settings.)*
 - **MC-style Command Line:** always visible directly under the panels — start typing any shell command (or `cd <path>`, `clear`, `exit`) and press `Enter` (clicking `[cd]` in a panel prefills `cd `). Output appears in the console drawer below (`Ctrl+O` toggles it).
 - **`F5 Copy`:** copies both regular files and **directories recursively** (preserves executable bits, skips symlinks safely, refuses `".."`, same-path, and copying a directory into itself).
 
-Other flags implemented in `src/main.core`: `--scale`, `--select`, `--run-action`, `--edit`, `--edit-side`, `--tools`, `--goto`, `--qv-scroll`, `--self-test-img`, `--self-test-proc`, `--proc-start`, `--proc-prev`, `--proc-attach`, `--proc-act`, `--proc-prod`, `--hover`, `--inspector`, `--no-inspector`.
+### What else is in here
+
+- **Tabs** — `Ctrl+T` new, `Ctrl+W` close, `Ctrl+Tab` cycle, clickable tab strip with `+`/`x` (8 tabs per panel).
+- **Sorting** — click `NAME`/`SIZE`/`KIND` headers or `Ctrl+F3..Ctrl+F6`, direction arrow on the active column.
+- **Quick filter** — `Ctrl+S`, applied live while you type; footer shows `filter: …`.
+- **Masks** — `Num +` / `Num −` / `Num *`, plus selected-size sum in the panel footer.
+- **Planned operations** — `F5`/`F6`/`F8` run through a task engine with a progress bar and an `Overwrite / Skip / All / Cancel` conflict dialog.
+- **Find files** — `Alt+F7`, `c:` prefix greps file contents; results are jumpable.
+- **Compare** — `Shift+F2` directory comparison and line diff.
+- **Multi-Rename** — `Ctrl+M` with `[N] [C] [F] [E] [Y] [M] [D] [T] [L] [U]` tokens and a live preview.
+- **Archives as directories** — `Enter` on a `.zip`/`.tar`/`.tar.gz` turns the panel into the
+  archive: descend into member folders, `Backspace` walks back up (and out), `Enter` on a
+  member extracts it into the opposite panel, `Alt+F9` extracts everything, `Alt+F5` creates
+  a stored zip.
+- **Hotlist (`Ctrl+D`)**, **user menu (`F9`)**, **external tools (`Alt+T`)**, **command palette (`Ctrl+P`)** — all configurable via `strcomander.toml`.
+- **Clipboard** — `Ctrl+Shift+C` copies the selected paths and publishes them to the desktop
+  clipboard through `wl_data_device_manager` (works from other applications too);
+  `Ctrl+Shift+V` pastes, converting `text/uri-list` selections back into plain paths.
+- **Keymap profiles** — `[keys] keymap = "hybrid" | "mc" | "tc"`.
+
+Other flags implemented in `src/main.core`: `--scale`, `--select`, `--run-action`, `--edit`, `--edit-side`, `--tools`, `--goto`, `--qv-scroll`, `--printwd-file`, `--show-overlay`, `--self-test-r45`, `--self-test-ui`, `--self-test-img`, `--self-test-proc`, `--proc-start`, `--proc-prev`, `--proc-attach`, `--proc-act`, `--proc-prod`, `--hover`, `--inspector`, `--no-inspector`.
 
 ## Historical Notes
 

@@ -10,3 +10,24 @@ git_log = "git log --oneline -20"
 disk_usage = "du -sh *"
 hex_view = "od -tx1 -tc"
 dev_status = "/home/user/Strata/build/strata dev status"
+
+# --- Directory hotlist (Ctrl+D opens it, Ctrl+\ adds the current directory) -------------
+[hotlist]
+home = "/home/user"
+tmp = "/tmp"
+strata = "/home/user/Strata"
+
+# --- User menu (F9).  %f = cursor name, %p = full path, %d = current directory -----------
+[usermenu]
+"Edit file with nano" = "nano %p"
+"Disk usage here" = "du -sh * | sort -h"
+"Git log" = "git log --oneline -20"
+"grep cursor name here" = "grep -rn %f . | head -40"
+
+# --- Contextual filter: name = space separated ".ext" list; entry shows only for those ---
+[usermenu_ext]
+"Edit file with nano" = ".txt .md .core .toml"
+
+# --- Keymap profile: hybrid (default), mc or tc -----------------------------------------
+[keys]
+keymap = "hybrid"

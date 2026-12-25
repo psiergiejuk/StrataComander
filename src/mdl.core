@@ -1,0 +1,248 @@
+//! Modal dialog state engine shared by every StrataComander overlay:
+//! single-line prompts (rename / mkdir / masks / find / patterns), scrollable
+//! pick-lists (hotlist, user menu, search hits, archive contents, rename preview,
+//! directory compare) and confirmations (delete / overwrite conflicts).
+//!
+//! The module is pure state — `ui_shell` renders it and dispatches submissions.
+
+import std.arena
+import std.fmt
+import std.sys
+
+const MD_MAX_ITEMS = 256
+
+# prompt sub-kinds
+const MD_P_RENAME = 1
+const MD_P_MKDIR = 2
+const MD_P_SELMASK = 3
+const MD_P_UNSELMASK = 4
+const MD_P_HOTADD = 5
+const MD_P_FILTER = 6
+const MD_P_MULTIREN = 7
+const MD_P_FIND = 8
+const MD_P_EXTRACT = 9
+const MD_P_PACK = 10
+const MD_P_SAVECMD = 11
+const MD_P_RENAMETO = 12
+const MD_P_FINDIN = 13
+
+# list sub-kinds
+const MD_L_HOTLIST = 20
+const MD_L_USERMENU = 21
+const MD_L_FIND = 22
+const MD_L_COMPARE = 23
+const MD_L_MREN = 24
+const MD_L_ARCHIVE = 25
+const MD_L_TABS = 26
+const MD_L_DIFF = 27
+const MD_L_KEYS = 28
+const MD_L_DRIVES = 29
+const MD_L_CTX = 30
+
+# confirm sub-kinds
+const MD_C_DELETE = 40
+const MD_C_CONFLICT = 41
+const MD_C_QUESTION = 42
+const MD_C_OVERWRITE = 43
+
+table mdi[256] {
+    len: i64
+    tag: i64
+}
+
+buf _md_title[128]
+buf _md_hint[192]
+buf _md_buf[512]
+buf _md_items[131072]
+
+var g_md_kind, g_md_sub, g_md_arg, g_md_len, g_md_cnt, g_md_sel, g_md_scroll, g_md_err: i64
+
+@no_alloc fn md_ptr() -> i64 = _md_buf.ptr
+@no_alloc fn md_kind() -> i64 = g_md_kind
+@no_alloc fn md_sub() -> i64 = g_md_sub
+@no_alloc fn md_arg() -> i64 = g_md_arg
+@no_alloc
+fn md_set_arg(v: i64) -> i64 {
+    g_md_arg = v
+    return v
+}
+@no_alloc fn md_len() -> i64 = g_md_len
+@no_alloc fn md_cnt() -> i64 = g_md_cnt
+@no_alloc fn md_sel() -> i64 = g_md_sel
+@no_alloc fn md_scroll() -> i64 = g_md_scroll
+@no_alloc
+fn md_sub_set(v: i64) -> i64 {
+    g_md_sub = v
+    return v
+}
+@no_alloc fn md_err() -> i64 = g_md_err
+@no_alloc fn md_title_ptr() -> i64 = _md_title.ptr
+@no_alloc fn md_hint_ptr() -> i64 = _md_hint.ptr
+
+@no_alloc
+fn _md_slen(ptr: i64) -> i64 {
+    i = 0
+    loop i < 500 and arena.rd8(ptr + i) != 0 { i += 1 }
+    return i
+}
+
+@no_alloc
+fn md_title_len() -> i64 = _md_slen(_md_title.ptr)
+@no_alloc
+fn md_hint_len() -> i64 = _md_slen(_md_hint.ptr)
+
+@no_alloc
+fn _md_set_str(dst: i64, cap: i64, src: i64, n: i64) -> i64 {
+    m = n
+    if m > cap - 1 { m = cap - 1 }
+    for i in 0..m { arena.wr8(dst + i, arena.rd8(src + i)) }
+    arena.wr8(dst + m, 0)
+    return m
+}
+
+@no_alloc
+fn _md_title_set(s: []u8) -> i64 = fmt.finish_cstr(_md_title.ptr, 128, fmt.put_str(_md_title.ptr, 128, 0, s))
+
+@no_alloc
+fn md_set_hint(s: []u8) -> i64 = fmt.finish_cstr(_md_hint.ptr, 192, fmt.put_str(_md_hint.ptr, 192, 0, s))
+
+@no_alloc
+fn md_close() -> i64 {
+    g_md_kind = 0
+    g_md_sub = 0
+    g_md_arg = 0
+    g_md_len = 0
+    g_md_cnt = 0
+    g_md_sel = 0
+    g_md_scroll = 0
+    g_md_err = 0
+    arena.wr8(_md_buf.ptr, 0)
+    return 0
+}
+
+@no_alloc fn md_active() -> i64 = g_md_kind
+
+@no_alloc
+fn md_open_prompt(sub: i64, title: []u8, hint: []u8, init_ptr: i64, init_len: i64) -> i64 {
+    md_close()
+    g_md_kind = 1
+    g_md_sub = sub
+    _md_title_set(title)
+    md_set_hint(hint)
+    g_md_len = _md_set_str(_md_buf.ptr, 512, init_ptr, init_len)
+    return 1
+}
+
+@no_alloc
+fn md_open_list(sub: i64, title: []u8, hint: []u8) -> i64 {
+    md_close()
+    g_md_kind = 2
+    g_md_sub = sub
+    _md_title_set(title)
+    md_set_hint(hint)
+    return 1
+}
+
+@no_alloc
+fn md_open_confirm(sub: i64, title: []u8, hint: []u8, arg: i64) -> i64 {
+    md_close()
+    g_md_kind = 3
+    g_md_sub = sub
+    g_md_arg = arg
+    _md_title_set(title)
+    md_set_hint(hint)
+    return 1
+}
+
+@no_alloc
+fn md_ch(ch: i64) -> i64 {
+    if ch < 32 or ch > 126 { return 0 }
+    if g_md_len >= 500 { return 0 }
+    p = _md_buf.ptr
+    arena.wr8(p + g_md_len, ch)
+    g_md_len += 1
+    arena.wr8(p + g_md_len, 0)
+    g_md_err = 0
+    return 1
+}
+
+@no_alloc
+fn md_backspace() -> i64 {
+    if g_md_len <= 0 { return 0 }
+    g_md_len -= 1
+    arena.wr8(_md_buf.ptr + g_md_len, 0)
+    return 1
+}
+
+@no_alloc
+fn md_set_str(ptr: i64, len: i64) -> i64 {
+    g_md_len = _md_set_str(_md_buf.ptr, 512, ptr, len)
+    return g_md_len
+}
+
+@no_alloc
+fn md_set_text(s: []u8) -> i64 {
+    g_md_len = fmt.finish_cstr(_md_buf.ptr, 512, fmt.put_str(_md_buf.ptr, 512, 0, s))
+    return g_md_len
+}
+
+# --- list item storage ---
+
+@no_alloc
+fn md_list_reset() -> i64 {
+    g_md_cnt = 0
+    g_md_sel = 0
+    g_md_scroll = 0
+    return 0
+}
+
+@no_alloc
+fn _md_item_ptr(i: i64) -> i64 {
+    sl = _md_items[0..131072]
+    return sys.slice_ptr(sl) + i * 512
+}
+
+@no_alloc
+fn md_item_ptr(i: i64) -> i64 = _md_item_ptr(i)
+@no_alloc
+fn md_item_len(i: i64) -> i64 = mdi.len[i]
+@no_alloc
+fn md_item_tag(i: i64) -> i64 = mdi.tag[i]
+
+@no_alloc
+fn md_list_add(ptr: i64, n: i64) -> i64 = md_list_add_tag(ptr, n, 0)
+
+@no_alloc
+fn md_list_add_tag(ptr: i64, n: i64, tag: i64) -> i64 {
+    if g_md_cnt >= MD_MAX_ITEMS { return -1 }
+    mdi.len[g_md_cnt] = _md_set_str(_md_item_ptr(g_md_cnt), 512, ptr, n)
+    mdi.tag[g_md_cnt] = tag
+    g_md_cnt += 1
+    return g_md_cnt
+}
+
+@no_alloc
+fn md_sel_move(d: i64) -> i64 {
+    s = g_md_sel + d
+    if s < 0 { s = 0 }
+    if s >= g_md_cnt { s = g_md_cnt - 1 }
+    if s < 0 { s = 0 }
+    g_md_sel = s
+    return s
+}
+
+@no_alloc
+fn md_set_sel(s: i64) -> i64 {
+    g_md_sel = s
+    if g_md_sel < 0 { g_md_sel = 0 }
+    if g_md_sel >= g_md_cnt { g_md_sel = g_md_cnt - 1 }
+    if g_md_sel < 0 { g_md_sel = 0 }
+    return g_md_sel
+}
+
+@no_alloc
+fn md_set_scroll(s: i64) -> i64 {
+    g_md_scroll = s
+    if g_md_scroll < 0 { g_md_scroll = 0 }
+    return g_md_scroll
+}

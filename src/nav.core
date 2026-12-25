@@ -1,0 +1,260 @@
+//! Panel navigation state: per-pane tab stacks (Ctrl+T / Ctrl+W / Ctrl+Tab) and
+//! per-pane directory history (Alt+Left / Alt+Right).  Pure STRATA, static storage.
+//!
+//! Every pane owns up to `NAV_MAX_TABS` tabs.  A tab remembers its directory and the
+//! cursor row, so switching back restores the exact position.  The history stack is
+//! pushed on every successful directory change (`Alt+Left` walks back, `Alt+Right`
+//! walks forward again).
+
+import std.arena
+import std.sys
+import vfs
+
+const NAV_MAX_TABS = 8
+const NAV_MAX_HIST = 32
+
+table navp[2] {
+    tcount: i64
+    tactive: i64
+    hcount: i64
+    hpos: i64
+}
+
+table navt[16] {
+    cursor: i64
+}
+
+buf _nav_tabs[8192]
+buf _nav_hist[32768]
+
+@no_alloc
+fn _nav_tab_ptr(p: i64, i: i64) -> i64 {
+    sl = _nav_tabs[0..8192]
+    return sys.slice_ptr(sl) + (p * NAV_MAX_TABS + i) * 512
+}
+
+@no_alloc
+fn _nav_hist_ptr(p: i64, i: i64) -> i64 {
+    sl = _nav_hist[0..32768]
+    return sys.slice_ptr(sl) + (p * NAV_MAX_HIST + i) * 512
+}
+
+@no_alloc
+fn _nav_cstr_len(ptr: i64) -> i64 {
+    i = 0
+    loop i < 500 and arena.rd8(ptr + i) != 0 { i += 1 }
+    return i
+}
+
+@no_alloc
+fn _nav_copy(src: i64, dst: i64) -> i64 {
+    n = _nav_cstr_len(src)
+    for i in 0..n { arena.wr8(dst + i, arena.rd8(src + i)) }
+    arena.wr8(dst + n, 0)
+    return n
+}
+
+@no_alloc
+fn _nav_eq(a: i64, b: i64) -> i64 {
+    n = _nav_cstr_len(a)
+    if n != _nav_cstr_len(b) { return 0 }
+    for i in 0..n {
+        if arena.rd8(a + i) != arena.rd8(b + i) { return 0 }
+    }
+    return 1
+}
+
+# --- tabs ---
+
+@no_alloc fn tabs_count(p: i64) -> i64 = navp.tcount[p]
+@no_alloc fn tabs_active(p: i64) -> i64 = navp.tactive[p]
+
+@no_alloc
+fn tabs_path_ptr(p: i64, i: i64) -> i64 {
+    if i < 0 or i >= navp.tcount[p] { return _nav_tab_ptr(p, 0) }
+    return _nav_tab_ptr(p, i)
+}
+
+@no_alloc
+fn tabs_path_len(p: i64, i: i64) -> i64 = _nav_cstr_len(tabs_path_ptr(p, i))
+
+# Stores the live vfs state of pane `p` into its active tab slot.
+@no_alloc
+fn tabs_sync(p: i64) -> i64 {
+    if navp.tcount[p] <= 0 {
+        navp.tcount[p] = 1
+        navp.tactive[p] = 0
+    }
+    a = navp.tactive[p]
+    if a < 0 or a >= NAV_MAX_TABS { a = 0 }
+    navp.tactive[p] = a
+    dst = _nav_tab_ptr(p, a)
+    n = vfs.v_copy_path(p, dst, 500)
+    navt.cursor[p * NAV_MAX_TABS + a] = vfs.v_pget(p, 1)
+    return n
+}
+
+@no_alloc
+fn tabs_init(p: i64) -> i64 {
+    navp.tcount[p] = 1
+    navp.tactive[p] = 0
+    navp.hcount[p] = 1
+    navp.hpos[p] = 0
+    tabs_sync(p)
+    _nav_copy(vfs.v_path_ptr(p), _nav_hist_ptr(p, 0))
+    return 1
+}
+
+# Makes tab `i` the active one and loads its directory into the pane.
+@no_alloc
+fn tabs_goto(p: i64, i: i64) -> i64 {
+    if i < 0 or i >= navp.tcount[p] { return 0 }
+    tabs_sync(p)
+    navp.tactive[p] = i
+    tp = _nav_tab_ptr(p, i)
+    tl = _nav_cstr_len(tp)
+    if vfs.v_set_path_into(p, tp, tl) < 0 { return 0 }
+    c = navt.cursor[p * NAV_MAX_TABS + i]
+    if c >= vfs.v_pget(p, 0) { c = vfs.v_pget(p, 0) - 1 }
+    if c < 0 { c = 0 }
+    vfs.v_pset(p, 1, c)
+    vfs.v_load_preview(p)
+    return 1
+}
+
+@no_alloc
+fn tabs_new(p: i64) -> i64 {
+    tabs_sync(p)
+    if navp.tcount[p] >= NAV_MAX_TABS { return -1 }
+    idx = navp.tcount[p]
+    navp.tcount[p] = idx + 1
+    # new tab inherits the current directory
+    tp = _nav_tab_ptr(p, idx)
+    _nav_copy(vfs.v_path_ptr(p), tp)
+    navt.cursor[p * NAV_MAX_TABS + idx] = vfs.v_pget(p, 1)
+    navp.tactive[p] = idx
+    return idx
+}
+
+@no_alloc
+fn tabs_close(p: i64) -> i64 {
+    if navp.tcount[p] <= 1 { return 0 }
+    a = navp.tactive[p]
+    i = a
+    loop i + 1 < navp.tcount[p] {
+        _nav_copy(_nav_tab_ptr(p, i + 1), _nav_tab_ptr(p, i))
+        navt.cursor[p * NAV_MAX_TABS + i] = navt.cursor[p * NAV_MAX_TABS + i + 1]
+        i += 1
+    }
+    navp.tcount[p] -= 1
+    na = a
+    if na >= navp.tcount[p] { na = navp.tcount[p] - 1 }
+    navp.tactive[p] = na
+    return tabs_goto(p, na)
+}
+
+@no_alloc
+fn tabs_next(p: i64) -> i64 {
+    n = navp.tcount[p]
+    if n <= 1 { return 0 }
+    a = navp.tactive[p] + 1
+    if a >= n { a = 0 }
+    return tabs_goto(p, a)
+}
+
+@no_alloc
+fn tabs_prev(p: i64) -> i64 {
+    n = navp.tcount[p]
+    if n <= 1 { return 0 }
+    a = navp.tactive[p] - 1
+    if a < 0 { a = n - 1 }
+    return tabs_goto(p, a)
+}
+
+# Basename of a tab (last path component) for the tab strip label.
+@no_alloc
+fn tabs_label_len(p: i64, i: i64) -> i64 {
+    tp = tabs_path_ptr(p, i)
+    n = _nav_cstr_len(tp)
+    if n <= 1 { return n }
+    st = 0
+    for k in 0..n {
+        if arena.rd8(tp + k) == 47 { st = k + 1 }
+    }
+    if st >= n { return 1 }
+    return n - st
+}
+
+@no_alloc
+fn tabs_label_ptr(p: i64, i: i64) -> i64 {
+    tp = tabs_path_ptr(p, i)
+    n = _nav_cstr_len(tp)
+    st = 0
+    for k in 0..n {
+        if arena.rd8(tp + k) == 47 { st = k + 1 }
+    }
+    if st >= n { return tp + n - 1 }
+    return tp + st
+}
+
+# --- directory history ---
+
+@no_alloc fn hist_count(p: i64) -> i64 = navp.hcount[p]
+@no_alloc fn hist_pos(p: i64) -> i64 = navp.hpos[p]
+
+@no_alloc
+fn hist_ptr(p: i64, i: i64) -> i64 {
+    if i < 0 or i >= navp.hcount[p] { return _nav_hist_ptr(p, 0) }
+    return _nav_hist_ptr(p, i)
+}
+
+@no_alloc
+fn hist_push(p: i64) -> i64 {
+    cur = vfs.v_path_ptr(p)
+    if navp.hcount[p] <= 0 {
+        navp.hcount[p] = 1
+        navp.hpos[p] = 0
+        _nav_copy(cur, _nav_hist_ptr(p, 0))
+        return 1
+    }
+    pos = navp.hpos[p]
+    if pos >= 0 and pos < navp.hcount[p] {
+        if _nav_eq(_nav_hist_ptr(p, pos), cur) == 1 { return 0 }
+    }
+    np = pos + 1
+    if np >= NAV_MAX_HIST {
+        # shift the window down by one
+        for i in 1..NAV_MAX_HIST { _nav_copy(_nav_hist_ptr(p, i), _nav_hist_ptr(p, i - 1)) }
+        np = NAV_MAX_HIST - 1
+        navp.hcount[p] = NAV_MAX_HIST
+    } else {
+        navp.hcount[p] = np + 1
+    }
+    _nav_copy(cur, _nav_hist_ptr(p, np))
+    navp.hpos[p] = np
+    return navp.hcount[p]
+}
+
+@no_alloc
+fn _hist_load(p: i64) -> i64 {
+    hp = _nav_hist_ptr(p, navp.hpos[p])
+    hl = _nav_cstr_len(hp)
+    if vfs.v_set_path_into(p, hp, hl) < 0 { return 0 }
+    vfs.v_load_preview(p)
+    tabs_sync(p)
+    return 1
+}
+
+@no_alloc
+fn hist_back(p: i64) -> i64 {
+    if navp.hpos[p] <= 0 { return 0 }
+    navp.hpos[p] -= 1
+    return _hist_load(p)
+}
+
+@no_alloc
+fn hist_fwd(p: i64) -> i64 {
+    if navp.hpos[p] + 1 >= navp.hcount[p] { return 0 }
+    navp.hpos[p] += 1
+    return _hist_load(p)
+}

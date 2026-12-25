@@ -15,6 +15,7 @@ table ents[2048] {
     mtime: i64
     kind: i64
     selected: i64
+    dusz: i64
 }
 
 table pst[2] {
@@ -30,6 +31,12 @@ table pst[2] {
     dir_cnt: i64
     file_cnt: i64
     sort_mode: i64
+    sort_desc: i64
+    show_hidden: i64
+    filter_len: i64
+    amode: i64
+    aprefix_len: i64
+    areal_len: i64
 }
 
 buf _v_path[1024]
@@ -39,6 +46,49 @@ buf _v_stat[144]
 buf _v_tmp[1024]
 buf _v_prev[131072]
 buf _v_prev_path[1024]
+buf _v_filter[256]
+buf _v_du_dents[16384]
+buf _v_du_stat[144]
+buf _v_du_path[1024]
+buf _v_mask[128]
+buf _v_areal[2048]
+buf _v_aprefix[1024]
+buf _v_apath[2048]
+
+@no_alloc
+fn _v_areal_ptr(p: i64) -> i64 = _v_areal.ptr + p * 1024
+
+@no_alloc
+fn _v_aprefix_ptr(p: i64) -> i64 = _v_aprefix.ptr + p * 512
+
+@no_alloc
+fn _v_apath_ptr(p: i64) -> i64 = _v_apath.ptr + p * 1024
+
+/// Recomputes the panel path shown while browsing an archive: <archive>[/<inner>/...].
+fn _v_arch_path_refresh(p: i64) -> i64 {
+    ap = _v_apath_ptr(p)
+    al = _c_len(ap)
+    pf = _v_aprefix_ptr(p)
+    pl = pst.aprefix_len[p]
+    if pl <= 0 {
+        v_set_path(p, ap, al)
+        return al
+    }
+    tmp = _v_tmp.ptr
+    m = al
+    for i in 0..al { arena.wr8(tmp + i, arena.rd8(ap + i)) }
+    if m > 0 and arena.rd8(tmp + m - 1) != 47 {
+        arena.wr8(tmp + m, 47)
+        m += 1
+    }
+    for i in 0..pl { arena.wr8(tmp + m + i, arena.rd8(pf + i)) }
+    m += pl
+    if m > 0 and arena.rd8(tmp + m - 1) == 47 { m -= 1 }
+    arena.wr8(tmp + m, 0)
+    v_set_path_ptr(p, tmp, m)
+    return m
+}
+var g_v_du_files, g_v_du_trunc: i64
 
 var g_prev_len, g_prev_kind, g_prev_file_sz, g_prev_valid_json, g_prev_ring_slots, g_prev_ring_seq: i64
 var g_prev_scroll, g_prev_hscroll, g_prev_lines, g_prev_path_len: i64
@@ -95,7 +145,363 @@ fn v_pset(p: i64, field: i64, val: i64) -> i64 {
     if field == 1 { pst.cursor[p] = val }
     if field == 2 { pst.scroll[p] = val }
     if field == 9 { pst.sort_mode[p] = val }
+    if field == 10 { pst.sort_desc[p] = val }
+    if field == 11 { pst.show_hidden[p] = val }
+    if field == 12 { pst.filter_len[p] = val }
     return val
+}
+
+# --- Sorting (mode: 0 = name, 1 = size, 2 = mtime, 3 = kind/extension), desc = 1 reverses ---
+
+@no_alloc fn v_sort_mode(p: i64) -> i64 = pst.sort_mode[p]
+@no_alloc fn v_sort_desc(p: i64) -> i64 = pst.sort_desc[p]
+@no_alloc fn v_hide_dot(p: i64) -> i64 = pst.show_hidden[p]
+
+@no_alloc
+fn v_set_sort(p: i64, mode: i64, desc: i64) -> i64 {
+    pst.sort_mode[p] = mode
+    pst.sort_desc[p] = desc
+    return v_refresh(p)
+}
+
+@no_alloc
+fn v_toggle_sort(p: i64, mode: i64) -> i64 {
+    d = 0
+    if pst.sort_mode[p] == mode {
+        d = 1 - pst.sort_desc[p]
+    }
+    return v_set_sort(p, mode, d)
+}
+
+@no_alloc
+fn v_toggle_hidden(p: i64) -> i64 {
+    pst.show_hidden[p] = 1 - pst.show_hidden[p]
+    return v_refresh(p)
+}
+
+# --- Quick filter (case-insensitive substring on the entry name) ---
+
+@no_alloc fn v_filter_ptr() -> i64 = _v_filter.ptr
+@no_alloc fn v_filter_len(p: i64) -> i64 = pst.filter_len[p]
+
+@no_alloc
+fn v_set_filter(p: i64, ptr: i64, len: i64) -> i64 {
+    m = len
+    if m > 120 { m = 120 }
+    fp = _v_filter.ptr
+    for i in 0..m { arena.wr8(fp + i, arena.rd8(ptr + i)) }
+    arena.wr8(fp + m, 0)
+    pst.filter_len[p] = m
+    pst.cursor[p] = 0
+    pst.scroll[p] = 0
+    return v_refresh(p)
+}
+
+@no_alloc
+fn v_filter_clear(p: i64) -> i64 {
+    arena.wr8(_v_filter.ptr, 0)
+    pst.filter_len[p] = 0
+    return v_refresh(p)
+}
+
+@no_alloc
+fn _v_lower(c: i64) -> i64 {
+    if c >= 65 and c <= 90 { return c + 32 }
+    return c
+}
+
+@no_alloc
+fn _v_contains_ci(hay_ptr: i64, hay_len: i64, pat_ptr: i64, pat_len: i64) -> i64 {
+    if pat_len <= 0 { return 1 }
+    if pat_len > hay_len { return 0 }
+    last = hay_len - pat_len
+    for st in 0..last + 1 {
+        ok = 1
+        for j in 0..pat_len {
+            if _v_lower(arena.rd8(hay_ptr + st + j)) != _v_lower(arena.rd8(pat_ptr + j)) {
+                ok = 0
+                break
+            }
+        }
+        if ok == 1 { return 1 }
+    }
+    return 0
+}
+
+@no_alloc fn v_contains_ci(hay_ptr: i64, hay_len: i64, pat_ptr: i64, pat_len: i64) -> i64 = _v_contains_ci(hay_ptr, hay_len, pat_ptr, pat_len)
+
+# --- Shell-style mask matching: `*` (any run) and `?` (single char), case-insensitive ---
+
+@no_alloc
+fn _v_glob(ptr: i64, n: i64, pat: i64, pl: i64) -> i64 {
+    i = 0
+    j = 0
+    star = -1
+    match_i = 0
+    loop i < n {
+        if j < pl and arena.rd8(pat + j) == 63 {
+            i += 1
+            j += 1
+            continue
+        }
+        if j < pl and _v_lower(arena.rd8(pat + j)) == _v_lower(arena.rd8(ptr + i)) {
+            i += 1
+            j += 1
+            continue
+        }
+        if j < pl and arena.rd8(pat + j) == 42 {
+            star = j
+            j += 1
+            match_i = i
+            continue
+        }
+        if star >= 0 {
+            j = star + 1
+            match_i += 1
+            i = match_i
+            continue
+        }
+        return 0
+    }
+    loop j < pl and arena.rd8(pat + j) == 42 { j += 1 }
+    if j >= pl { return 1 }
+    return 0
+}
+
+@no_alloc fn v_glob(ptr: i64, n: i64, pat: i64, pl: i64) -> i64 = _v_glob(ptr, n, pat, pl)
+
+# --- Selection helpers ---
+
+@no_alloc fn v_sel_cnt(p: i64) -> i64 = pst.sel_cnt[p]
+@no_alloc fn v_sel_sz(p: i64) -> i64 = pst.sel_sz[p]
+
+@no_alloc
+fn v_sel_get(p: i64, k: i64) -> i64 {
+    base = p * 1024
+    cnt = pst.count[p]
+    seen = 0
+    for i in 0..cnt {
+        if ents.selected[base + i] == 1 {
+            if seen == k { return i }
+            seen += 1
+        }
+    }
+    return -1
+}
+
+@no_alloc
+fn _v_is_dotdot(p: i64, idx: i64) -> i64 {
+    return _eq_cstr(v_name_ptr(p, idx), ents.name_len[p * 1024 + idx], "..")
+}
+
+@no_alloc
+fn v_select_all(p: i64) -> i64 {
+    base = p * 1024
+    cnt = pst.count[p]
+    for i in 0..cnt {
+        if _v_is_dotdot(p, i) == 0 {
+            if ents.selected[base + i] == 0 {
+                ents.selected[base + i] = 1
+                pst.sel_cnt[p] += 1
+            }
+        }
+    }
+    v_sel_recalc(p)
+    return pst.sel_cnt[p]
+}
+
+@no_alloc
+fn v_select_none(p: i64) -> i64 {
+    base = p * 1024
+    cnt = pst.count[p]
+    for i in 0..cnt { ents.selected[base + i] = 0 }
+    pst.sel_cnt[p] = 0
+    pst.sel_sz[p] = 0
+    return 0
+}
+
+@no_alloc
+fn v_select_invert(p: i64) -> i64 {
+    base = p * 1024
+    cnt = pst.count[p]
+    for i in 0..cnt {
+        if _v_is_dotdot(p, i) == 0 {
+            if ents.selected[base + i] == 1 {
+                ents.selected[base + i] = 0
+            } else {
+                ents.selected[base + i] = 1
+            }
+        }
+    }
+    v_sel_recalc(p)
+    return pst.sel_cnt[p]
+}
+
+@no_alloc
+fn v_select_mask(p: i64, pat: i64, pl: i64, on: i64) -> i64 {
+    base = p * 1024
+    cnt = pst.count[p]
+    for i in 0..cnt {
+        if _v_is_dotdot(p, i) == 0 {
+            if _v_glob(v_name_ptr(p, i), ents.name_len[base + i], pat, pl) == 1 {
+                ents.selected[base + i] = on
+            }
+        }
+    }
+    v_sel_recalc(p)
+    return pst.sel_cnt[p]
+}
+
+# --- Recursive directory size (bounded scan so the UI stays responsive) ---
+
+@no_alloc
+fn v_du(ptr: i64, depth: i64) -> i64 {
+    if depth > 12 { return 0 }
+    dfsl = _v_du_dents[0..16384]
+    dp = sys.slice_ptr(dfsl)
+    ssl = _v_du_stat[0..144]
+    sp = sys.slice_ptr(ssl)
+    fd = sys.open(ptr, 65536, 0)
+    if fd < 0 { return 0 }
+    tot = 0
+    loop 1 == 1 {
+        nr = sys.getdents64(fd, dp, 16384)
+        if nr <= 0 { break }
+        off = 0
+        loop off < nr {
+            reclen = fs.rd_u16(dp + off + 16)
+            if reclen <= 0 { break }
+            np = dp + off + 19
+            nl = _c_len(np)
+            is_dot = 0
+            if _eq_cstr(np, nl, ".") == 1 or _eq_cstr(np, nl, "..") == 1 { is_dot = 1 }
+            if is_dot == 0 and nl > 0 {
+                # build child path into the scratch buffer
+                cp = _v_du_path.ptr
+                pl = _c_len(ptr)
+                if pl > 500 { pl = 500 }
+                for i in 0..pl { arena.wr8(cp + i, arena.rd8(ptr + i)) }
+                pos = pl
+                if pos > 0 and arena.rd8(cp + pos - 1) != 47 {
+                    arena.wr8(cp + pos, 47)
+                    pos += 1
+                }
+                for i in 0..nl {
+                    if pos < 1000 {
+                        arena.wr8(cp + pos, arena.rd8(np + i))
+                        pos += 1
+                    }
+                }
+                arena.wr8(cp + pos, 0)
+                if sys.lstat(cp, sp) == 0 {
+                    ft = fs.rd_u32(sp + 24) & 61440
+                    if ft == 16384 {
+                        tot += v_du(cp, depth + 1)
+                    } else if ft == 32768 {
+                        g_v_du_files += 1
+                        if g_v_du_files > 20000 {
+                            g_v_du_trunc = 1
+                            sys.close(fd)
+                            return tot
+                        }
+                        tot += atomic.load(sp + 48)
+                    }
+                }
+            }
+            off += reclen
+        }
+    }
+    sys.close(fd)
+    return tot
+}
+
+@no_alloc
+fn v_sel_recalc(p: i64) -> i64 {
+    base = p * 1024
+    cnt = pst.count[p]
+    sc = 0
+    sz = 0
+    for i in 0..cnt {
+        if ents.selected[base + i] == 1 {
+            sc += 1
+            if ents.kind[base + i] == 1 {
+                if ents.dusz[base + i] == 0 {
+                    fp = _build_child_tmp(p, v_name_ptr(p, i), ents.name_len[base + i])
+                    g_v_du_files = 0
+                    g_v_du_trunc = 0
+                    ents.dusz[base + i] = v_du(fp, 0)
+                }
+                sz += ents.dusz[base + i]
+            } else {
+                sz += ents.size[base + i]
+            }
+        }
+    }
+    pst.sel_cnt[p] = sc
+    pst.sel_sz[p] = sz
+    return sz
+}
+
+# --- Path helpers ---
+
+@no_alloc
+fn v_child_path_into(p: i64, idx: i64, dst: i64, cap: i64) -> i64 {
+    if idx < 0 or idx >= pst.count[p] { arena.wr8(dst, 0) return 0 }
+    fp = _build_child_tmp(p, v_name_ptr(p, idx), ents.name_len[p * 1024 + idx])
+    fl = _c_len(fp)
+    if fl > cap - 1 { fl = cap - 1 }
+    for i in 0..fl { arena.wr8(dst + i, arena.rd8(fp + i)) }
+    arena.wr8(dst + fl, 0)
+    return fl
+}
+
+@no_alloc
+fn v_cursor_path_into(p: i64, dst: i64, cap: i64) -> i64 {
+    return v_child_path_into(p, pst.cursor[p], dst, cap)
+}
+
+@no_alloc
+fn v_set_path_into(p: i64, ptr: i64, len: i64) -> i64 {
+    v_set_path_ptr(p, ptr, len)
+    pst.cursor[p] = 0
+    pst.scroll[p] = 0
+    return v_refresh(p)
+}
+
+# Swaps both panel directories (Ctrl+U) — cursor positions travel with the panes.
+@no_alloc
+fn v_swap_panels() -> i64 {
+    a = _v_pptr(0)
+    b = _v_pptr(1)
+    al = pst.plen[0]
+    bl = pst.plen[1]
+    ac = pst.cursor[0]
+    bc = pst.cursor[1]
+    tsl = _v_tmp[0..1024]
+    tp = sys.slice_ptr(tsl)
+    for i in 0..al { arena.wr8(tp + i, arena.rd8(a + i)) }
+    # v_set_path takes a *pane index*, not a buffer pointer
+    v_set_path(0, b, bl)
+    v_set_path(1, tp, al)
+    v_refresh(0)
+    v_refresh(1)
+    pst.cursor[0] = bc
+    pst.cursor[1] = ac
+    if pst.cursor[0] >= pst.count[0] { pst.cursor[0] = pst.count[0] - 1 }
+    if pst.cursor[1] >= pst.count[1] { pst.cursor[1] = pst.count[1] - 1 }
+    if pst.cursor[0] < 0 { pst.cursor[0] = 0 }
+    if pst.cursor[1] < 0 { pst.cursor[1] = 0 }
+    return 0
+}
+
+@no_alloc
+fn v_copy_path(p: i64, dst: i64, cap: i64) -> i64 {
+    pp = _v_pptr(p)
+    pl = pst.plen[p]
+    if pl > cap - 1 { pl = cap - 1 }
+    for i in 0..pl { arena.wr8(dst + i, arena.rd8(pp + i)) }
+    arena.wr8(dst + pl, 0)
+    return pl
 }
 
 # entry field: 0=name_len, 1=size, 2=kind, 3=selected
@@ -197,7 +603,7 @@ fn _classify_name(ptr: i64, n: i64, mode: i64) -> i64 {
     if _ends_ext(ptr, n, ".ring") == 1 { return 5 }
     if _ends_ext(ptr, n, ".dev") == 1 { return 9 }
     if _ends_ext(ptr, n, ".toml") == 1 { return 6 }
-    if _ends_ext(ptr, n, ".png") == 1 or _ends_ext(ptr, n, ".bmp") == 1 or _ends_ext(ptr, n, ".tga") == 1 or _ends_ext(ptr, n, ".pgm") == 1 or _ends_ext(ptr, n, ".pbm") == 1 or _ends_ext(ptr, n, ".jpg") == 1 or _ends_ext(ptr, n, ".jpeg") == 1 or _ends_ext(ptr, n, ".ppm") == 1 or _ends_ext(ptr, n, ".svg") == 1 { return 10 }
+    if _ends_ext(ptr, n, ".png") == 1 or _ends_ext(ptr, n, ".bmp") == 1 or _ends_ext(ptr, n, ".tga") == 1 or _ends_ext(ptr, n, ".pgm") == 1 or _ends_ext(ptr, n, ".pbm") == 1 or _ends_ext(ptr, n, ".jpg") == 1 or _ends_ext(ptr, n, ".jpeg") == 1 or _ends_ext(ptr, n, ".gif") == 1 or _ends_ext(ptr, n, ".ppm") == 1 or _ends_ext(ptr, n, ".svg") == 1 { return 10 }
     if _ends_ext(ptr, n, ".py") == 1 or _ends_ext(ptr, n, ".sh") == 1 { return 11 }
     if _ends_ext(ptr, n, ".md") == 1 or _ends_ext(ptr, n, ".txt") == 1 or _ends_ext(ptr, n, ".yml") == 1 or _ends_ext(ptr, n, ".yaml") == 1 { return 7 }
     if (mode & 64) != 0 { return 8 }
@@ -311,10 +717,15 @@ fn _cmp_entries(a: i64, b: i64, p: i64, smode: i64) -> i64 {
     nb = _v_nbase(p)
     if _eq_cstr(nb + ents.name_off[a], ents.name_len[a], "..") == 1 { return -1 }
     if _eq_cstr(nb + ents.name_off[b], ents.name_len[b], "..") == 1 { return 1 }
+    desc = pst.sort_desc[p]
     if smode == 1 {
         sa = ents.size[a]
         sb = ents.size[b]
         if sa != sb {
+            if desc == 1 {
+                if sa < sb { return -1 }
+                return 1
+            }
             if sa > sb { return -1 }
             return 1
         }
@@ -323,7 +734,46 @@ fn _cmp_entries(a: i64, b: i64, p: i64, smode: i64) -> i64 {
         ma = ents.mtime[a]
         mb = ents.mtime[b]
         if ma != mb {
+            if desc == 1 {
+                if ma < mb { return -1 }
+                return 1
+            }
             if ma > mb { return -1 }
+            return 1
+        }
+    }
+    if smode == 3 {
+        # extension-first ordering (MC Ctrl+F4): compare the part after the last dot
+        ea = ents.name_len[a]
+        for i in 0..ents.name_len[a] {
+            if arena.rd8(nb + ents.name_off[a] + i) == 46 { ea = i }
+        }
+        eb = ents.name_len[b]
+        for i in 0..ents.name_len[b] {
+            if arena.rd8(nb + ents.name_off[b] + i) == 46 { eb = i }
+        }
+        sa = ents.name_len[a] - ea
+        sb = ents.name_len[b] - eb
+        ml = sa
+        if sb < ml { ml = sb }
+        for i in 0..ml {
+            ca = _v_lower(arena.rd8(nb + ents.name_off[a] + ea + i))
+            cb = _v_lower(arena.rd8(nb + ents.name_off[b] + eb + i))
+            if ca != cb {
+                if desc == 1 {
+                    if ca > cb { return -1 }
+                    return 1
+                }
+                if ca < cb { return -1 }
+                return 1
+            }
+        }
+        if sa != sb {
+            if desc == 1 {
+                if sa > sb { return -1 }
+                return 1
+            }
+            if sa < sb { return -1 }
             return 1
         }
     }
@@ -339,12 +789,22 @@ fn _cmp_entries(a: i64, b: i64, p: i64, smode: i64) -> i64 {
         if ca >= 65 and ca <= 90 { ca += 32 }
         if cb >= 65 and cb <= 90 { cb += 32 }
         if ca != cb {
+            if desc == 1 {
+                if ca > cb { return -1 }
+                return 1
+            }
             if ca < cb { return -1 }
             return 1
         }
     }
-    if la < lb { return -1 }
-    if la > lb { return 1 }
+    if la < lb {
+        if desc == 1 { return 1 }
+        return -1
+    }
+    if la > lb {
+        if desc == 1 { return -1 }
+        return 1
+    }
     return 0
 }
 
@@ -368,10 +828,262 @@ fn _swap_ent(a: i64, b: i64) {
     t = ents.selected[a]
     ents.selected[a] = ents.selected[b]
     ents.selected[b] = t
+    t = ents.dusz[a]
+    ents.dusz[a] = ents.dusz[b]
+    ents.dusz[b] = t
 }
 
 @no_alloc
+@no_alloc fn v_arch_on(p: i64) -> i64 = pst.amode[p]
+@no_alloc fn v_arch_prefix_len(p: i64) -> i64 = pst.aprefix_len[p]
+
+/// Leaves archive browsing: restores the real directory the archive lives in.
+fn v_arch_exit(p: i64) -> i64 {
+    if pst.amode[p] == 0 { return 0 }
+    pst.amode[p] = 0
+    rp = _v_areal_ptr(p)
+    rl = pst.areal_len[p]
+    v_set_path(p, rp, rl)
+    pst.aprefix_len[p] = 0
+    arena.wr8(_v_aprefix_ptr(p), 0)
+    pst.cursor[p] = 0
+    pst.scroll[p] = 0
+    pst.filter_len[p] = 0
+    v_refresh(p)
+    return 1
+}
+
+/// Enters the archive at `apath` (absolute) using the pane's current directory as the
+/// place we return to on `..`.
+fn v_arch_enter(p: i64, apath: i64, alen: i64) -> i64 {
+    # `arch` can only keep one archive open, so the other pane leaves archive mode
+    if pst.amode[1 - p] == 1 { v_arch_exit(1 - p) }
+    rp = _v_areal_ptr(p)
+    rl = v_copy_path(p, rp, 1000)
+    pst.areal_len[p] = rl
+    fmtv = arch.ar_open(apath)
+    if fmtv == 0 { return -1 }
+    pst.amode[p] = 1
+    pst.aprefix_len[p] = 0
+    arena.wr8(_v_aprefix_ptr(p), 0)
+    ap = _v_apath_ptr(p)
+    for i in 0..alen {
+        if i < 1000 { arena.wr8(ap + i, arena.rd8(apath + i)) }
+    }
+    arena.wr8(ap + alen, 0)
+    # pane path = <archive path>
+    v_set_path(p, apath, alen)
+    pst.cursor[p] = 0
+    pst.scroll[p] = 0
+    pst.filter_len[p] = 0
+    v_refresh(p)
+    return fmtv
+}
+
+/// Re-opens the archive currently shown by `p` (needed after another module re-opened a
+/// different archive file).
+fn v_arch_reload(p: i64) -> i64 {
+    if pst.amode[p] == 0 { return 0 }
+    pp = _v_apath_ptr(p)
+    n = arch.ar_open(pp)
+    if n == 0 { return -1 }
+    v_refresh(p)
+    return n
+}
+
+/// Descends into the archive sub-directory `name` of the pane's current position.
+fn v_arch_descend(p: i64, name: i64, nl: i64) -> i64 {
+    if pst.amode[p] == 0 { return 0 }
+    ap = _v_aprefix_ptr(p)
+    pl = pst.aprefix_len[p]
+    if pl + nl + 2 >= 500 { return -1 }
+    for i in 0..nl {
+        arena.wr8(ap + pl + i, arena.rd8(name + i))
+    }
+    arena.wr8(ap + pl + nl, 47)
+    pst.aprefix_len[p] = pl + nl + 1
+    arena.wr8(ap + pl + nl + 1, 0)
+    pst.cursor[p] = 0
+    pst.scroll[p] = 0
+    _v_arch_path_refresh(p)
+    v_refresh(p)
+    return 1
+}
+
+/// Moves one level up inside the archive, or leaves it at the archive root.
+fn v_arch_parent(p: i64) -> i64 {
+    if pst.amode[p] == 0 { return 0 }
+    pl = pst.aprefix_len[p]
+    if pl <= 0 { return v_arch_exit(p) }
+    ap = _v_aprefix_ptr(p)
+    m = pl - 1
+    if m > 0 and arena.rd8(ap + m - 1) == 47 { m -= 1 }
+    cut = 0
+    for i in 0..m {
+        if arena.rd8(ap + i) == 47 { cut = i + 1 }
+    }
+    arena.wr8(ap + cut, 0)
+    pst.aprefix_len[p] = cut
+    pst.cursor[p] = 0
+    pst.scroll[p] = 0
+    _v_arch_path_refresh(p)
+    v_refresh(p)
+    return 1
+}
+
+/// Builds the full member name (inside the archive) for entry `idx` of pane `p`.
+/// Returns the length written to `dst`, or -1 if the entry is not an archive member.
+fn v_arch_member(p: i64, idx: i64, dst: i64, cap: i64) -> i64 {
+    if pst.amode[p] == 0 { return -1 }
+    cur = idx
+    if cur < 0 or cur >= pst.count[p] { return -1 }
+    ap = _v_aprefix_ptr(p)
+    pl = pst.aprefix_len[p]
+    np = v_name_ptr(p, cur)
+    nl = v_eget(p, cur, 0)
+    if pl + nl + 2 >= cap { return -1 }
+    for i in 0..pl { arena.wr8(dst + i, arena.rd8(ap + i)) }
+    for i in 0..nl { arena.wr8(dst + pl + i, arena.rd8(np + i)) }
+    arena.wr8(dst + pl + nl, 0)
+    return pl + nl
+}
+
+/// Finds the archive member index for entry `idx` of pane `p` (-1 when absent).
+fn v_arch_member_index(p: i64, idx: i64) -> i64 {
+    member = _v_tmp.ptr
+    ml = v_arch_member(p, idx, member, 1000)
+    if ml <= 0 { return -1 }
+    for i in 0..arch.ar_count() {
+        nl = arch.ar_name_len(i)
+        if nl == ml {
+            same = 1
+            np = arch.ar_name_ptr(i)
+            for j in 0..ml {
+                if arena.rd8(np + j) != arena.rd8(member + j) { same = 0 break }
+            }
+            if same == 1 { return i }
+        }
+    }
+    return -1
+}
+
+/// Lists the members of the open archive as directory entries (archive mode equivalent
+/// of the getdents pass in v_refresh).
+fn _v_arch_list(p: i64) -> i64 {
+    base = p * 1024
+    nb = _v_nbase(p)
+    cnt = 0
+    npos = 0
+    max_sz = 1
+    tot_sz = 0
+    dcnt = 0
+    fcnt = 0
+    arena.wr8(nb, 46)
+    arena.wr8(nb + 1, 46)
+    arena.wr8(nb + 2, 0)
+    ents.name_off[base] = 0
+    ents.name_len[base] = 2
+    ents.size[base] = 0
+    ents.mtime[base] = 0
+    ents.kind[base] = 1
+    ents.selected[base] = 0
+    ents.dusz[base] = 0
+    cnt = 1
+    npos = 3
+    pp = _v_aprefix_ptr(p)
+    pl = pst.aprefix_len[p]
+    for i in 0..arch.ar_count() {
+        np = arch.ar_name_ptr(i)
+        nl = arch.ar_name_len(i)
+        if nl <= pl { continue }
+        ok = 1
+        for j in 0..pl {
+            if arena.rd8(np + j) != arena.rd8(pp + j) { ok = 0 break }
+        }
+        if ok == 0 { continue }
+        st = pl
+        slash = 0
+        for j in st..nl {
+            if arena.rd8(np + j) == 47 { slash = j break }
+        }
+        nm_len = nl - st
+        isdir = 0
+        if slash > 0 {
+            nm_len = slash - st
+            isdir = 1
+        } else if arch.ar_isdir(i) == 1 {
+            isdir = 1
+        }
+        if nm_len <= 0 { continue }
+        if pst.show_hidden[p] == 1 and arena.rd8(np + st) == 46 { continue }
+        if pst.filter_len[p] > 0 {
+            if _v_contains_ci(np + st, nm_len, _v_filter.ptr, pst.filter_len[p]) == 0 { continue }
+        }
+        dup = 0
+        for k in 1..cnt {
+            kl = ents.name_len[base + k]
+            if kl == nm_len {
+                ko = ents.name_off[base + k]
+                same = 1
+                for j in 0..kl {
+                    if arena.rd8(nb + ko + j) != arena.rd8(np + st + j) { same = 0 break }
+                }
+                if same == 1 { dup = 1 break }
+            }
+        }
+        if dup == 1 { continue }
+        if cnt >= 1024 { break }
+        if npos + nm_len + 1 >= 32768 { break }
+        for j in 0..nm_len { arena.wr8(nb + npos + j, arena.rd8(np + st + j)) }
+        arena.wr8(nb + npos + nm_len, 0)
+        idx = base + cnt
+        ents.name_off[idx] = npos
+        ents.name_len[idx] = nm_len
+        ents.size[idx] = arch.ar_size(i)
+        ents.mtime[idx] = 0
+        # classify by extension so the KIND column keeps working inside archives
+        knd = _classify_name(np + st, nm_len, 32768)
+        if isdir == 1 { knd = 1 }
+        ents.kind[idx] = knd
+        ents.selected[idx] = 0
+        ents.dusz[idx] = 0
+        if isdir == 1 {
+            dcnt += 1
+        } else {
+            fcnt += 1
+            tot_sz += ents.size[idx]
+            if ents.size[idx] > max_sz { max_sz = ents.size[idx] }
+        }
+        npos += nm_len + 1
+        cnt += 1
+    }
+    sm = pst.sort_mode[p]
+    i = 1
+    loop i < cnt {
+        j = i
+        loop j > 0 {
+            if _cmp_entries(base + j - 1, base + j, p, sm) <= 0 { break }
+            _swap_ent(base + j - 1, base + j)
+            j -= 1
+        }
+        i += 1
+    }
+    pst.count[p] = cnt
+    pst.max_sz[p] = max_sz
+    pst.total_sz[p] = tot_sz
+    pst.dir_cnt[p] = dcnt
+    pst.file_cnt[p] = fcnt
+    pst.has_strata_toml[p] = 0
+    pst.sel_cnt[p] = 0
+    pst.sel_sz[p] = 0
+    if pst.cursor[p] >= cnt { pst.cursor[p] = cnt - 1 }
+    if pst.cursor[p] < 0 { pst.cursor[p] = 0 }
+    if pst.scroll[p] > pst.cursor[p] { pst.scroll[p] = pst.cursor[p] }
+    return cnt
+}
+
 fn v_refresh(p: i64) -> i64 {
+    if pst.amode[p] == 1 { return _v_arch_list(p) }
     base = p * 1024
     nb = _v_nbase(p)
     pp = _v_pptr(p)
@@ -393,6 +1105,7 @@ fn v_refresh(p: i64) -> i64 {
         ents.mtime[base] = 0
         ents.kind[base] = 1
         ents.selected[base] = 0
+        ents.dusz[base] = 0
         cnt = 1
         npos = 3
     }
@@ -415,6 +1128,10 @@ fn v_refresh(p: i64) -> i64 {
                 nl = _c_len(np)
                 is_dot = 0
                 if _eq_cstr(np, nl, ".") == 1 or _eq_cstr(np, nl, "..") == 1 { is_dot = 1 }
+                if is_dot == 0 and pst.show_hidden[p] == 1 and arena.rd8(np) == 46 { is_dot = 1 }
+                if is_dot == 0 and pst.filter_len[p] > 0 {
+                    if _v_contains_ci(np, nl, _v_filter.ptr, pst.filter_len[p]) == 0 { is_dot = 1 }
+                }
                 if is_dot == 0 and nl > 0 and npos + nl + 1 < 32768 {
                     if _eq_cstr(np, nl, "strata.toml") == 1 { has_toml = 1 }
                     fp = _build_child_tmp(p, np, nl)
@@ -436,6 +1153,7 @@ fn v_refresh(p: i64) -> i64 {
                     ents.mtime[idx] = mt
                     ents.kind[idx] = knd
                     ents.selected[idx] = 0
+                    ents.dusz[idx] = 0
                     if knd == 1 { dcnt += 1 }
                     if knd != 1 {
                         fcnt += 1
@@ -483,15 +1201,26 @@ fn v_toggle_select(p: i64) -> i64 {
     if cur < 0 or cur >= pst.count[p] { return 0 }
     idx = p * 1024 + cur
     if _eq_cstr(v_name_ptr(p, cur), ents.name_len[idx], "..") == 1 { return 0 }
+    add = ents.size[idx]
+    if ents.kind[idx] == 1 {
+        if ents.dusz[idx] == 0 {
+            fp = _build_child_tmp(p, v_name_ptr(p, cur), ents.name_len[idx])
+            g_v_du_files = 0
+            g_v_du_trunc = 0
+            ents.dusz[idx] = v_du(fp, 0)
+        }
+        add = ents.dusz[idx]
+    }
     if ents.selected[idx] == 0 {
         ents.selected[idx] = 1
         pst.sel_cnt[p] += 1
-        pst.sel_sz[p] += ents.size[idx]
+        pst.sel_sz[p] += add
     } else {
         ents.selected[idx] = 0
         pst.sel_cnt[p] -= 1
-        pst.sel_sz[p] -= ents.size[idx]
+        pst.sel_sz[p] -= add
     }
+    if pst.sel_sz[p] < 0 { pst.sel_sz[p] = 0 }
     if cur + 1 < pst.count[p] { pst.cursor[p] = cur + 1 }
     return 1
 }
@@ -529,6 +1258,30 @@ fn v_enter_cursor(p: i64) -> i64 {
     pst.cursor[p] = 0
     pst.scroll[p] = 0
     return v_refresh(p)
+}
+
+@no_alloc
+fn v_select_by_name_ptr(p: i64, ptr: i64, n: i64) -> i64 {
+    cnt = pst.count[p]
+    for i in 0..cnt {
+        if _eq_cstr(v_name_ptr(p, i), ents.name_len[p * 1024 + i], "") == 0 {
+            if ents.name_len[p * 1024 + i] == n {
+                ok = 1
+                np = v_name_ptr(p, i)
+                for j in 0..n {
+                    if arena.rd8(np + j) != arena.rd8(ptr + j) {
+                        ok = 0
+                        break
+                    }
+                }
+                if ok == 1 {
+                    pst.cursor[p] = i
+                    return i
+                }
+            }
+        }
+    }
+    return -1
 }
 
 @no_alloc

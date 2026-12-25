@@ -1,0 +1,169 @@
+//! Clipboard for paths / file names (Ctrl+Shift+C / Ctrl+Shift+V).
+//! Text lives in static storage (NUL-terminated) and is pasted into the MC-style command
+//! line or the built-in editor.  When a Wayland compositor exposes `wl_data_device_manager`
+//! the same text is published as `text/plain;charset=utf-8` and pasted *from* other
+//! applications (`clip_publish` / `clip_pull`); without it the buffer stays in-app only.
+
+import std.arena
+import std.sys
+import std.wayland
+
+buf _cl_buf[8192]
+var g_cl_len
+var g_cl_fd = -1
+var g_cl_shared = 0
+
+@no_alloc fn clip_ptr() -> i64 = _cl_buf.ptr
+@no_alloc fn clip_len() -> i64 = g_cl_len
+@no_alloc fn clip_has() -> i64 {
+    if g_cl_len > 0 { return 1 }
+    return 0
+}
+
+@no_alloc
+fn clip_clear() -> i64 {
+    g_cl_len = 0
+    arena.wr8(_cl_buf.ptr, 0)
+    return 0
+}
+
+@no_alloc
+fn clip_push(ptr: i64, n: i64) -> i64 {
+    bp = _cl_buf.ptr
+    m = n
+    if g_cl_len + m > 8000 { m = 8000 - g_cl_len }
+    if m < 0 { m = 0 }
+    for i in 0..m { arena.wr8(bp + g_cl_len + i, arena.rd8(ptr + i)) }
+    g_cl_len += m
+    arena.wr8(bp + g_cl_len, 0)
+    return g_cl_len
+}
+
+@no_alloc
+fn clip_push_ch(ch: i64) -> i64 {
+    if g_cl_len >= 8000 { return 0 }
+    bp = _cl_buf.ptr
+    arena.wr8(bp + g_cl_len, ch)
+    g_cl_len += 1
+    arena.wr8(bp + g_cl_len, 0)
+    return g_cl_len
+}
+
+/// Appends a shell-quoted path: paths containing spaces/quotes get single quotes.
+@no_alloc
+fn clip_push_quoted(ptr: i64, n: i64) -> i64 {
+    need_q = 0
+    for i in 0..n {
+        c = arena.rd8(ptr + i)
+        if c == 32 or c == 39 or c == 34 or c == 92 or c == 36 or c == 96 or c == 38 or c == 40 or c == 41 or c == 59 or c == 124 or c == 42 or c == 63 or c == 60 or c == 62 { need_q = 1 }
+    }
+    if need_q == 1 { clip_push_ch(39) }
+    for i in 0..n {
+        c = arena.rd8(ptr + i)
+        if need_q == 1 and c == 39 {
+            clip_push_ch(39)
+            clip_push_ch(92)
+            clip_push_ch(39)
+            clip_push_ch(39)
+        } else {
+            clip_push_ch(c)
+        }
+    }
+    if need_q == 1 { clip_push_ch(39) }
+    return g_cl_len
+}
+
+/// Remembers the Wayland socket so the clipboard can be shared with other applications.
+@no_alloc
+fn clip_set_fd(fd: i64) -> i64 {
+    g_cl_fd = fd
+    return fd
+}
+
+@no_alloc
+fn clip_is_shared() -> i64 = g_cl_shared
+
+/// Publishes the current buffer as the system selection (no-op without a data-device manager).
+@no_alloc
+fn clip_publish() -> i64 {
+    g_cl_shared = 0
+    if g_cl_fd < 0 { return 0 }
+    if g_cl_len <= 0 { return 0 }
+    wayland.clip_set_out(_cl_buf.ptr, g_cl_len)
+    if wayland.clip_announce(g_cl_fd) < 0 { return 0 }
+    if wayland.clip_offer_available() == 1 { return 1 }
+    g_cl_shared = 1
+    return 1
+}
+
+/// 1 when another application owns the selection with a usable text mime type.
+@no_alloc
+fn clip_offer_ready() -> i64 {
+    if g_cl_fd < 0 { return 0 }
+    return wayland.clip_offer_available()
+}
+
+@no_alloc
+fn _cl_hex(c: i64) -> i64 {
+    if c >= 48 and c <= 57 { return c - 48 }
+    if c >= 65 and c <= 70 { return c - 55 }
+    if c >= 97 and c <= 102 { return c - 87 }
+    return -1
+}
+
+@no_alloc
+fn _cl_at(ptr: i64, lit: []u8) -> i64 {
+    for k in 0..lit.len {
+        if arena.rd8(ptr + k) != lit[k] { return 0 }
+    }
+    return 1
+}
+
+/// Reads the other application's selection into the buffer (uri-list → plain paths).
+@no_alloc
+fn clip_pull() -> i64 {
+    if clip_offer_ready() == 0 { return 0 }
+    n = wayland.clip_request(g_cl_fd, 300)
+    if n <= 0 { return 0 }
+    return clip_decode(wayland.clip_in_ptr(), n, wayland.clip_is_uri())
+}
+
+/// Converts a raw clipboard payload into the buffer: CR dropped, `file://` stripped and
+/// `%XX` escapes decoded for uri-lists, entries joined with a space (newline for plain text).
+@no_alloc
+fn clip_decode(src: i64, n: i64, is_uri: i64) -> i64 {
+    clip_clear()
+    i = 0
+    # skip the "file://" scheme of a uri-list payload
+    loop i < n {
+        c = arena.rd8(src + i)
+        if is_uri == 1 and i + 7 <= n and _cl_at(src + i, "file://") == 1 {
+            i += 7
+            continue
+        }
+        if c == 13 { i += 1 continue }
+        if c == 10 {
+            # newline separates uri-list entries
+            if is_uri == 1 { clip_push_ch(32) } else { clip_push_ch(10) }
+            i += 1
+            continue
+        }
+        if c == 37 and i + 2 < n {
+            h1 = _cl_hex(arena.rd8(src + i + 1))
+            h2 = _cl_hex(arena.rd8(src + i + 2))
+            if h1 >= 0 and h2 >= 0 {
+                clip_push_ch(h1 * 16 + h2)
+                i += 3
+                continue
+            }
+        }
+        clip_push_ch(c)
+        i += 1
+    }
+    # trim surrounding blanks
+    loop g_cl_len > 0 and (arena.rd8(_cl_buf.ptr + g_cl_len - 1) == 32 or arena.rd8(_cl_buf.ptr + g_cl_len - 1) == 10) {
+        g_cl_len -= 1
+    }
+    arena.wr8(_cl_buf.ptr + g_cl_len, 0)
+    return g_cl_len
+}
