@@ -422,7 +422,7 @@ fn act_prompt_submit(p: i64) -> i64 {
         }
         if fs.mkdir_p(dp, 493) == 0 {
             vfs.v_refresh(p)
-            vfs.v_select_by_name_ptr(p, bp, ln)
+            vfs.v_select_by_name_ptr(p, dp + pos, ln)
             _act_set_msg("Directory created.\n", 0)
         } else {
             _act_notice("Mkdir", "mkdir failed (already exists or permission denied).\n", 1)
@@ -430,31 +430,31 @@ fn act_prompt_submit(p: i64) -> i64 {
         return 0
     }
     if sub == MD_P_FILTER {
-        mdl.md_close()
+        # read the text first: md_close() clears the shared prompt buffer
         vfs.v_set_filter(p, bp, ln)
         vfs.v_load_preview(p)
+        mdl.md_close()
         g_act_dirty = 1
         return 0
     }
     if sub == MD_P_SELMASK or sub == MD_P_UNSELMASK {
         on = 1
         if sub == MD_P_UNSELMASK { on = 0 }
+        if ln > 0 { vfs.v_select_mask(p, bp, ln, on) }
         mdl.md_close()
-        if ln <= 0 { return 0 }
-        vfs.v_select_mask(p, bp, ln, on)
         g_act_dirty = 1
         return 0
     }
     if sub == MD_P_HOTADD {
-        mdl.md_close()
         pl = vfs.v_copy_path(p, _act_tmp2.ptr, 1000)
         ops.ops_hot_add(bp, ln, _act_tmp2.ptr, pl)
+        mdl.md_close()
         _act_set_msg("Directory added to the hotlist.\n", 0)
         return 0
     }
     if sub == MD_P_MULTIREN {
-        mdl.md_close()
         n = mren.mren_prepare(p, bp, ln)
+        mdl.md_close()
         if n < 0 {
             _act_notice("Multi-Rename", "Pattern is empty.\n", 1)
             return 0
@@ -471,7 +471,7 @@ fn act_prompt_submit(p: i64) -> i64 {
         return 0
     }
     if sub == MD_P_FIND {
-        mdl.md_close()
+        # the pattern lives in the modal buffer -- search *before* closing it
         content = 0
         fpat = bp
         flen = ln
@@ -482,6 +482,7 @@ fn act_prompt_submit(p: i64) -> i64 {
         }
         root = vfs.v_path_ptr(p)
         n = find.find_run(root, fpat, flen, content)
+        mdl.md_close()
         mdl.md_open_list(MD_L_FIND, "Find results", "Enter jump to file | Esc close")
         for i in 0..find.find_count() {
             mdl.md_list_add(find.find_path_ptr(i), find.find_path_len(i))
@@ -494,12 +495,14 @@ fn act_prompt_submit(p: i64) -> i64 {
         return 0
     }
     if sub == MD_P_PACK {
+        rp = act_pack_run(p, bp, ln)
         mdl.md_close()
-        return act_pack_run(p, bp, ln)
+        return rp
     }
     if sub == MD_P_EXTRACT {
+        ru = act_unpack_run(p, bp, ln)
         mdl.md_close()
-        return act_unpack_run(p, bp, ln)
+        return ru
     }
     mdl.md_close()
     g_act_dirty = 1
@@ -512,9 +515,14 @@ var g_act_hint_len
 @no_alloc
 fn set_list_hint_count(cnt: i64, scanned: i64) {
     hp = _act_hint.ptr
-    n = fmt(hp, 192, "{cnt} hits, {scanned} entries scanned")
-    g_act_hint_len = n
-    mdl.md_set_hint(sys.slice_ptr(_act_hint[0..192]))
+    pos = fmt.put_i64(hp, 190, 0, cnt)
+    pos = fmt.put_str(hp, 190, pos, " hits, ")
+    pos = fmt.put_i64(hp, 190, pos, scanned)
+    pos = fmt.put_str(hp, 190, pos, " entries scanned")
+    g_act_hint_len = pos
+    fmt.finish_cstr(hp, 192, pos)
+    # note: pass the slice itself -- sys.slice_ptr() returns i64, not a []u8
+    mdl.md_set_hint(_act_hint[0..192])
 }
 
 # ============================================================================
@@ -1281,6 +1289,19 @@ fn act_key(kc: i64, ctrl: i64, alt: i64, shift: i64, ch: i64, p: i64) -> i64 {
     if keys.k_unpack(kc, ctrl, alt, shift) == 1 {
         act_unpack_open(p)
         return 1
+    }
+    # Enter on an archive browses its members instead of trying to open the file
+    if kc == 28 and ctrl == 0 and alt == 0 and ui_shell.ui_cmd_len() == 0 {
+        cur = vfs.v_pget(p, 1)
+        if cur >= 0 and cur < vfs.v_pget(p, 0) {
+            np = vfs.v_name_ptr(p, cur)
+            nl = vfs.v_eget(p, cur, 0)
+            if arch.ar_ext(np) == 1 {
+                act_archive_enter(p)
+                return 1
+            }
+        }
+        return 0
     }
     # classic function keys now drive the planned-task engine (progress + conflicts)
     if kc == 59 and ctrl == 0 and alt == 0 {

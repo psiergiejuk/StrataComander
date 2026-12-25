@@ -4,8 +4,9 @@
 //! Run with:  strata-comander --self-test-ui
 //!
 //! Covers tabs, sorting, hidden dot-files, pane swap/sync, the quick filter,
-//! rename, mkdir, delete-with-confirm, planned copy, select-all and the
-//! command-line insert helpers (18 checks).
+//! rename, mkdir, delete-with-confirm, planned copy, select-all, the
+//! command-line insert helpers, archive browsing, find, compare, quick-filter
+//! and mask prompts (25 checks).
 
 import std.arena
 import std.file
@@ -13,6 +14,7 @@ import std.fmt
 import std.fs
 import std.sys
 import act
+import arch
 import mdl
 import nav
 import task
@@ -24,6 +26,8 @@ var g_ut_pass: i64
 buf _ut_a[1024]
 buf _ut_b[1024]
 buf _ut_c[1024]
+buf _ut_d[64]
+var g_ut_dl: i64
 
 @no_alloc
 fn _ut_chk(id: i64, ok: i64) -> i64 {
@@ -119,6 +123,8 @@ fn stest_ui() -> i64 {
     _ut_set(0, "/tmp/sc_ui/l")
     _ut_set(1, "/tmp/sc_ui/r")
     ui_shell.ui_set_state(0, 0, 0)
+    # content-search needle "c:al" (shared by the find checks below)
+    g_ut_dl = fmt.finish_cstr(_ut_d.ptr, 64, fmt.put_str(_ut_d.ptr, 64, 0, "c:al"))
 
     # 1/2. tabs: open two more, jump back, close one
     act.act_run(1, 0)
@@ -249,8 +255,75 @@ fn stest_ui() -> i64 {
     _ut_chk(18, ok_ins)
     ui_shell.ui_cmd_clear()
 
+    # 19/20. Enter on an archive browses its members
+    _ut_set(0, "/tmp/sc_ui/l")
+    fmt.finish_cstr(_ut_a.ptr, 1024, fmt.put_str(_ut_a.ptr, 1024, 0, "/tmp/sc_ui/l/pack.zip"))
+    arch.ar_create_begin(_ut_a.ptr)
+    fmt.finish_cstr(_ut_b.ptr, 1024, fmt.put_str(_ut_b.ptr, 1024, 0, "/tmp/sc_ui/l/a.txt"))
+    nlen = fmt.finish_cstr(_ut_c.ptr, 64, fmt.put_str(_ut_c.ptr, 64, 0, "a.txt"))
+    arch.ar_create_add(_ut_b.ptr, _ut_c.ptr, nlen)
+    arch.ar_create_end()
+    vfs.v_refresh(0)
+    vfs.v_select_by_name(0, "pack.zip")
+    act.act_key(28, 0, 0, 0, 0, 0)
+    ok_arc = 0
+    if mdl.md_kind() == 2 and mdl.md_cnt() >= 1 { ok_arc = 1 }
+    _ut_chk(19, ok_arc)
+    ok_arc2 = 0
+    if arch.ar_count() >= 1 { ok_arc2 = 1 }
+    _ut_chk(20, ok_arc2)
+    mdl.md_close()
+
+    # 21/22. find by name and by content produce a result list (uses the hint badge)
+    _ut_set(0, "/tmp/sc_ui/l")
+    act.act_find_open(0)
+    act.act_modal_key(0, 97, 0)
+    act.act_modal_key(28, 0, 0)
+    ok_find = 0
+    if mdl.md_kind() == 2 and mdl.md_cnt() >= 1 { ok_find = 1 }
+    _ut_chk(21, ok_find)
+    mdl.md_close()
+    act.act_find_open(0)
+    for i in 0..g_ut_dl { act.act_modal_key(0, arena.rd8(_ut_d.ptr + i), 0) }
+    act.act_modal_key(28, 0, 0)
+    ok_find2 = 0
+    if mdl.md_kind() == 2 and mdl.md_cnt() >= 1 { ok_find2 = 1 }
+    _ut_chk(22, ok_find2)
+    mdl.md_close()
+
+    # 23. directory compare opens its result list
+    _ut_set(0, "/tmp/sc_ui/l")
+    _ut_set(1, "/tmp/sc_ui/r")
+    act.act_run(23, 0)
+    ok_cmp = 0
+    if mdl.md_kind() == 2 { ok_cmp = 1 }
+    _ut_chk(23, ok_cmp)
+    mdl.md_close()
+
+    # 24/25. quick-filter and mask prompts apply the typed text (not an empty string)
+    _ut_set(0, "/tmp/sc_ui/l")
+    vfs.v_filter_clear(0)
+    act.act_filter_open(0)
+    act.act_modal_key(0, 97, 0)
+    act.act_modal_key(28, 0, 0)
+    ok_flt = 0
+    if vfs.v_filter_len(0) == 1 { ok_flt = 1 }
+    _ut_chk(24, ok_flt)
+    vfs.v_filter_clear(0)
+    vfs.v_refresh(0)
+    vfs.v_select_none(0)
+    act.act_mask_open(0, 1)
+    name_p = _ut_c.ptr
+    mlen = fmt.finish_cstr(name_p, 64, fmt.put_str(name_p, 64, 0, "*.txt"))
+    for i in 0..mlen { act.act_modal_key(0, arena.rd8(name_p + i), 0) }
+    act.act_modal_key(28, 0, 0)
+    ok_msk = 0
+    if vfs.v_sel_cnt(0) >= 1 { ok_msk = 1 }
+    _ut_chk(25, ok_msk)
+    vfs.v_select_none(0)
+
     if g_ut_fail == 0 {
-        print("self-test-ui: PASS (tabs + sort + hidden + swap + sync + filter + rename + mkdir + delete + copy + insert)")
+        print("self-test-ui: PASS (tabs + sort + hidden + swap + sync + filter + rename + mkdir + delete + copy + insert + archive + find + compare + mask)")
         return 0
     }
     print("self-test-ui: FAIL")

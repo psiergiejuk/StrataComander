@@ -479,6 +479,8 @@ missing file is fine — built-in defaults are used, and the hotlist seeds one e
 Every capability has a headless test; all of them run without a display.
 
 ```bash
+# note: --self-test-ops and --self-test-r44 copy into the --right directory and
+# therefore need it to be empty (they abort with FAIL if the target exists)
 ./build/strata-comander --self-test-r45        # 28 engine checks
 ./build/strata-comander --self-test-ui         # 18 end-to-end action checks
 ./build/strata-comander --self-test-mouse --left tests --right tests
@@ -493,9 +495,10 @@ Expected output:
 self-test-r45: PASS (tabs + sort + filter + masks + rename + mren + compare + diff + find
                     + copy/delete tasks + zip/tar + hotlist + keymap + modals + du)
 self-test-ui:  PASS (tabs + sort + hidden + swap + sync + filter + rename + mkdir
-                    + delete + copy + insert)
+                    + delete + copy + insert + archive + find + compare + mask)
 ```
 
+`--self-test-ui` performs **25** checks (the summary line lists the areas).
 `--self-test-r45` (src/stest.core) works on module APIs and fake filesystems under
 `/tmp/sc_r45`; `--self-test-ui` (src/uitest.core) starts with a clean `/tmp/sc_ui`, then
 drives the real action layer — opening tabs, clicking sort, renaming through the modal,

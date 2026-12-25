@@ -52,7 +52,7 @@ When `WAYLAND_DISPLAY` is not set, render headlessly to PPM or run built-in test
 ./build/strata-comander --self-test-mouse --left tests --right tests
 ./build/strata-comander --self-test-mouse --left tests --right tests --width 1600 --height 900
 
-# Built-in file-ops verification (mkdir + copy + delete)
+# Built-in file-ops verification (mkdir + copy + delete) — needs an EMPTY --right dir
 ./build/strata-comander --self-test-ops --left /tmp/l --right /tmp/r --select demo.txt
 
 # Built-in Round 44 verification (Quick-View scroll+auto-focus + MC cmdbar + recursive dir copy + guards)
@@ -66,6 +66,12 @@ When `WAYLAND_DISPLAY` is not set, render headlessly to PPM or run built-in test
 # on disk (tabs, sort, hidden, swap, sync, filter, rename, mkdir, delete, copy, insert)
 ./build/strata-comander --self-test-ui
 ```
+
+### Screenshots
+
+`shots/` holds current reference renders (`dual-pane.png`, `help-cheatsheet.png`,
+`rename-prompt.png`, `delete-confirm.png`, `find-files.png`, `hotlist.png`,
+`user-menu.png`), all produced headlessly with `--show-overlay` + `--dump-ppm`.
 
 ### Overlay screenshots for visual review
 
