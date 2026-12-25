@@ -931,6 +931,10 @@ if self_test_r45 == 1 {
     exit(r45)
 }
 
+if printwd_idx >= 0 {
+    _write_pwd_file(os.argv(printwd_idx))
+}
+
 if show_overlay_idx >= 0 {
     ov = os.argv(show_overlay_idx)
     if _eq_arg(ov, "help") == 1 { ui_shell.ui_help_set(1) }
@@ -957,10 +961,6 @@ if dump_ppm == 1 {
         exit(1)
     }
     exit(0)
-}
-
-if printwd_idx >= 0 {
-    _write_pwd_file(os.argv(printwd_idx))
 }
 
 rc = _run_wayland_loop(fb.fb_w(), fb.fb_h())
