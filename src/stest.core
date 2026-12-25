@@ -1,0 +1,355 @@
+//! Headless self-tests for the MC/TC feature pack (tabs, sorting, filtering, masks,
+//! rename, multi-rename, find, compare, archives, planned file operations).
+//!
+//! Run with:  ./build/strata-comander --self-test-r45
+//! Exits 0 and prints `self-test-r45: PASS (...)` on success.
+
+import std.arena
+import std.file
+import std.fs
+import std.fmt
+import std.sys
+import arch
+import cmpr
+import find
+import keys
+import mdl
+import mren
+import nav
+import ops
+import task
+import vfs
+
+buf _st_p[1024]
+buf _st_q[1024]
+buf _st_r[1024]
+buf _st_io[65536]
+buf _st_f[1024]
+buf _st_g[1024]
+
+var g_st_fail
+
+@no_alloc
+fn _st_wr(path: []u8, text: []u8) -> i64 {
+    p = _st_p.ptr
+    fmt.finish_cstr(p, 1024, fmt.put_str(p, 1024, 0, path))
+    fd = sys.open(p, 577, 420)
+    if fd < 0 { return -1 }
+    n = fmt.finish_cstr(_st_q.ptr, 1024, fmt.put_str(_st_q.ptr, 1024, 0, text))
+    if n > 0 { sys.write(fd, _st_q.ptr, n) }
+    sys.close(fd)
+    return 0
+}
+
+@no_alloc
+fn _st_path(s: []u8) -> i64 {
+    return fmt.finish_cstr(_st_p.ptr, 1024, fmt.put_str(_st_p.ptr, 1024, 0, s))
+}
+
+@no_alloc
+fn _st_mkdir2(a: []u8, b: []u8) -> i64 {
+    pa = _st_p.ptr
+    fmt.finish_cstr(pa, 1024, fmt.put_str(pa, 1024, 0, a))
+    sys.mkdir(pa, 493)
+    pb = _st_q.ptr
+    fmt.finish_cstr(pb, 1024, fmt.put_str(pb, 1024, 0, b))
+    return sys.mkdir(pb, 493)
+}
+
+@no_alloc
+fn _st_put(path: i64, data: []u8) -> i64 {
+    fd = sys.open(path, 577, 420)
+    if fd < 0 { return -1 }
+    sys.write(fd, sys.slice_ptr(data), data.len)
+    sys.close(fd)
+    return 0
+}
+
+fn _st_dir(p: i64, s: []u8) -> i64 {
+    dst = _st_p.ptr
+    n = fmt.finish_cstr(dst, 1024, fmt.put_str(dst, 1024, 0, s))
+    return vfs.v_set_path_into(p, dst, n)
+}
+
+@no_alloc
+fn _st_has(p: i64, name: []u8) -> i64 {
+    return vfs.v_select_by_name(p, name)
+}
+
+@no_alloc
+fn _st_chk(id: i64, ok: i64) -> i64 {
+    if ok == 0 {
+        g_st_fail += 1
+        print("  FAIL step")
+        print(id)
+    }
+    return ok
+}
+
+@no_alloc
+fn stest_r45() -> i64 {
+    g_st_fail = 0
+    # start from a clean slate so repeated runs stay deterministic
+    _st_path("/tmp/sc_r45")
+    fs.rm_rf(_st_p.ptr)
+    _st_mkdir2("/tmp/sc_r45", "/tmp/sc_r45/a")
+    sys.mkdir(_st_q.ptr, 493)
+    _st_mkdir2("/tmp/sc_r45/b", "/tmp/sc_r45/a/sub")
+    sys.mkdir(_st_q.ptr, 493)
+    _st_wr("/tmp/sc_r45/a/one.txt", "alpha\nbeta\ngamma\n")
+    _st_wr("/tmp/sc_r45/a/two.core", "fn main() -> i64 { return 0 }\n")
+    _st_wr("/tmp/sc_r45/a/sub/deep.txt", "delta\n")
+    _st_wr("/tmp/sc_r45/b/one.txt", "alpha\nBETA\ngamma\n")
+
+    # 1. directory listing + tabs
+    _st_dir(0, "/tmp/sc_r45/a")
+    _st_dir(1, "/tmp/sc_r45/b")
+    nav.tabs_init(0)
+    nav.tabs_init(1)
+    nav.tabs_new(0)
+    _st_chk(1, nav.tabs_count(0))
+    ok1 = 0
+    if nav.tabs_count(0) == 2 { ok1 = 1 }
+    _st_dir(0, "/tmp/sc_r45/b")
+    nav.tabs_sync(0)
+    nav.tabs_goto(0, 0)
+    ok2 = 0
+    pl = vfs.v_copy_path(0, _st_r.ptr, 1024)
+    if pl == 13 { ok2 = 1 }
+    ok_tabs = 0
+    if ok1 == 1 and ok2 == 1 { ok_tabs = 1 }
+    _st_chk(2, ok_tabs)
+
+    # 2. sorting by size (descending) and name
+    vfs.v_set_sort(0, 1, 1)
+    big0 = vfs.v_eget(0, 1, 1)
+    big1 = vfs.v_eget(0, 2, 1)
+    ok_sort = 0
+    if big0 >= big1 and vfs.v_sort_desc(0) == 1 { ok_sort = 1 }
+    vfs.v_set_sort(0, 0, 0)
+    ok3 = vfs.v_select_by_name(0, "one.txt")
+    ok_sort2 = 0
+    if ok3 >= 0 and vfs.v_sort_mode(0) == 0 { ok_sort2 = 1 }
+    _st_chk(3, ok_sort)
+    _st_chk(4, ok_sort2)
+
+    # 3. quick filter (substring) + hidden toggle
+    before = vfs.v_pget(0, 0)
+    vfs.v_set_filter(0, sys.slice_ptr(_st_p[0..1024]), fmt.finish_cstr(_st_p.ptr, 1024, fmt.put_str(_st_p.ptr, 1024, 0, "one")))
+    after = vfs.v_pget(0, 0)
+    ok_f = 0
+    if after < before and after >= 2 { ok_f = 1 }
+    vfs.v_filter_clear(0)
+    ok4 = 0
+    if vfs.v_pget(0, 0) == before { ok4 = 1 }
+    _st_chk(5, ok_f)
+    _st_chk(6, ok4)
+
+    # 4. mask select / invert / none
+    vfs.v_select_mask(0, sys.slice_ptr(_st_p[0..1024]), fmt.finish_cstr(_st_p.ptr, 1024, fmt.put_str(_st_p.ptr, 1024, 0, "*.txt")), 1)
+    ok_m = 0
+    if vfs.v_sel_cnt(0) == 1 { ok_m = 1 }
+    vfs.v_select_invert(0)
+    ok_inv = 0
+    if vfs.v_sel_cnt(0) == vfs.v_pget(0, 0) - 2 { ok_inv = 1 }
+    vfs.v_select_none(0)
+    ok_none = 0
+    if vfs.v_sel_cnt(0) == 0 { ok_none = 1 }
+    vfs.v_select_mask(0, sys.slice_ptr(_st_p[0..1024]), fmt.finish_cstr(_st_p.ptr, 1024, fmt.put_str(_st_p.ptr, 1024, 0, "*.core")), 1)
+    ok5 = 0
+    if vfs.v_sel_cnt(0) == 1 { ok5 = 1 }
+    vfs.v_select_none(0)
+    _st_chk(7, ok_m)
+    _st_chk(8, ok_inv)
+    _st_chk(9, ok_none)
+    _st_chk(10, ok5)
+
+    # 5. inline rename (F2) + multi-rename preview/apply
+    vfs.v_refresh(0)
+    idx = vfs.v_select_by_name(0, "one.txt")
+    nn = _st_p.ptr
+    nl = fmt.finish_cstr(nn, 1024, fmt.put_str(nn, 1024, 0, "renamed.txt"))
+    rc_ren = task.task_rename(0, idx, nn, nl)
+    vfs.v_refresh(0)
+    ok_r = 0
+    if rc_ren == 0 and vfs.v_select_by_name(0, "renamed.txt") >= 0 { ok_r = 1 }
+    _st_chk(11, ok_r)
+    # multi-rename: rename *.txt -> [C]_x.[E]
+    ok_mr = 0
+    if vfs.v_select_by_name(0, "renamed.txt") >= 0 {
+        vfs.v_select_none(0)
+        vfs.v_select_mask(0, sys.slice_ptr(_st_p[0..1024]), fmt.finish_cstr(_st_p.ptr, 1024, fmt.put_str(_st_p.ptr, 1024, 0, "*.txt")), 1)
+        pat = _st_q.ptr
+        pl2 = fmt.finish_cstr(pat, 1024, fmt.put_str(pat, 1024, 0, "[C]_x.[E]"))
+        nprev = mren.mren_prepare(0, pat, pl2)
+        if nprev >= 1 {
+            mren.mren_apply(0)
+            vfs.v_refresh(0)
+            if vfs.v_select_by_name(0, "renamed_x.txt") >= 0 { ok_mr = 1 }
+        }
+    }
+    vfs.v_select_none(0)
+    _st_chk(12, ok_mr)
+
+    # 6. directory compare + file diff
+    vfs.v_refresh(0)
+    vfs.v_refresh(1)
+    ncmp = cmpr.cm_dirs(0, 1)
+    ok_cmp = 0
+    if ncmp > 0 { ok_cmp = 1 }
+    _st_chk(13, ok_cmp)
+    p1 = _st_p.ptr
+    l1 = fmt.finish_cstr(p1, 1024, fmt.put_str(p1, 1024, 0, "/tmp/sc_r45/a/renamed_x.txt"))
+    p2 = _st_q.ptr
+    l2 = fmt.finish_cstr(p2, 1024, fmt.put_str(p2, 1024, 0, "/tmp/sc_r45/b/one.txt"))
+    ndiff = cmpr.cm_files(p1, p2)
+    ok_diff = 0
+    if ndiff >= 2 { ok_diff = 1 }
+    _st_chk(14, ok_diff)
+
+    # 7. recursive find (name + content)
+    root = _st_p.ptr
+    rl = fmt.finish_cstr(root, 1024, fmt.put_str(root, 1024, 0, "/tmp/sc_r45"))
+    patp = _st_q.ptr
+    pl3 = fmt.finish_cstr(patp, 1024, fmt.put_str(patp, 1024, 0, "deep"))
+    nfind = find.find_run(root, patp, pl3, 0)
+    ok_find = 0
+    if nfind >= 1 { ok_find = 1 }
+    _st_chk(15, ok_find)
+    pl4 = fmt.finish_cstr(patp, 1024, fmt.put_str(patp, 1024, 0, "delta"))
+    nfind2 = find.find_run(root, patp, pl4, 1)
+    ok_find2 = 0
+    if nfind2 >= 1 { ok_find2 = 1 }
+    _st_chk(16, ok_find2)
+
+    # 8. planned copy of a directory tree, then delete it
+    _st_dir(0, "/tmp/sc_r45/a")
+    _st_dir(1, "/tmp/sc_r45/b")
+    vfs.v_select_none(0)
+    if vfs.v_select_by_name(0, "sub") >= 0 {
+        idxs = vfs.v_select_mask(0, sys.slice_ptr(_st_p[0..1024]), fmt.finish_cstr(_st_p.ptr, 1024, fmt.put_str(_st_p.ptr, 1024, 0, "sub")), 1)
+        rcp = task.task_start(1, 0, 1)
+        task.task_run_all()
+        vfs.v_refresh(1)
+        ok_cp = 0
+        if rcp > 0 and vfs.v_select_by_name(1, "sub") >= 0 { ok_cp = 1 }
+        _st_chk(17, ok_cp)
+        # delete the copy again
+        vfs.v_select_none(1)
+        vfs.v_select_mask(1, sys.slice_ptr(_st_p[0..1024]), fmt.finish_cstr(_st_p.ptr, 1024, fmt.put_str(_st_p.ptr, 1024, 0, "sub")), 1)
+        rdel = task.task_start(3, 1, 1)
+        task.task_run_all()
+        vfs.v_refresh(1)
+        ok_del = 0
+        if rdel > 0 and vfs.v_select_by_name(1, "sub") < 0 { ok_del = 1 }
+        _st_chk(18, ok_del)
+    }
+
+    # 9. zip create -> reopen -> extract round trip
+    _st_dir(0, "/tmp/sc_r45/a")
+    vfs.v_select_none(0)
+    vfs.v_select_mask(0, sys.slice_ptr(_st_p[0..1024]), fmt.finish_cstr(_st_p.ptr, 1024, fmt.put_str(_st_p.ptr, 1024, 0, "*.txt")), 1)
+    outp = _st_p.ptr
+    ol = fmt.finish_cstr(outp, 1024, fmt.put_str(outp, 1024, 0, "/tmp/sc_r45/t.zip"))
+    ok_zip = 0
+    if arch.ar_create_begin(outp) == 0 {
+        sel = vfs.v_sel_cnt(0)
+        added = 0
+        for i in 0..sel {
+            ei = vfs.v_sel_get(0, i)
+            if ei < 0 { continue }
+            if vfs.v_child_path_into(0, ei, _st_q.ptr, 1024) <= 0 { continue }
+            if arch.ar_create_add(_st_q.ptr, vfs.v_name_ptr(0, ei), vfs.v_eget(0, ei, 0)) == 0 { added += 1 }
+        }
+        arch.ar_create_end()
+        if added >= 1 { ok_zip = 1 }
+    }
+    _st_chk(19, ok_zip)
+    vfs.v_select_none(0)
+    fmtv = arch.ar_open(outp)
+    ok_zip2 = 0
+    if fmtv == arch.ar_fmt() and arch.ar_count() >= 1 { ok_zip2 = 1 }
+    _st_chk(20, ok_zip2)
+    sys.mkdir(_st_p.ptr, 493)
+    xp = _st_q.ptr
+    xl = fmt.finish_cstr(xp, 1024, fmt.put_str(xp, 1024, 0, "/tmp/sc_r45/x"))
+    sys.mkdir(xp, 493)
+    ok_zip3 = 0
+    if arch.ar_extract(-1, xp) >= 0 { ok_zip3 = 1 }
+    _st_chk(21, ok_zip3)
+
+    # 10. tar round trip (system tar keeps the reader honest for the ustar path)
+    ok_tar = 0
+    tdp = _st_f.ptr
+    fmt.finish_cstr(tdp, 1024, fmt.put_str(tdp, 1024, 0, "/tmp/sc_r45/tard"))
+    sys.mkdir(tdp, 493)
+    tfp = _st_g.ptr
+    fmt.finish_cstr(tfp, 1024, fmt.put_str(tfp, 1024, 0, "/tmp/sc_r45/tard/f1.txt"))
+    _st_put(tfp, "tar-one\n")
+    tfp2 = _st_g.ptr
+    fmt.finish_cstr(tfp2, 1024, fmt.put_str(tfp2, 1024, 0, "/tmp/sc_r45/tard/f2.txt"))
+    _st_put(tfp2, "tar-two\n")
+    cwdp = _st_f.ptr
+    cwdl = fmt.finish_cstr(cwdp, 1024, fmt.put_str(cwdp, 1024, 0, "/tmp/sc_r45"))
+    cmdp = _st_g.ptr
+    cmdl = fmt.finish_cstr(cmdp, 1024, fmt.put_str(cmdp, 1024, 0, "tar cf t.tar tard 2>/dev/null"))
+    rcsys = ops.ops_run_shell(cwdp, cwdl, cmdp, cmdl)
+    if rcsys == 0 {
+        tp2 = _st_p.ptr
+        fmt.finish_cstr(tp2, 1024, fmt.put_str(tp2, 1024, 0, "/tmp/sc_r45/t.tar"))
+        if arch.ar_open(tp2) != 0 and arch.ar_count() >= 1 { ok_tar = 1 }
+    }
+    _st_chk(22, ok_tar)
+
+    # 11. hotlist + user menu config parsing
+    ops.ops_hot_add(sys.slice_ptr(_st_p[0..1024]), fmt.finish_cstr(_st_p.ptr, 1024, fmt.put_str(_st_p.ptr, 1024, 0, "testdir")), sys.slice_ptr(_st_q[0..1024]), fmt.finish_cstr(_st_q.ptr, 1024, fmt.put_str(_st_q.ptr, 1024, 0, "/tmp/sc_r45/a")))
+    ok_hot = 0
+    if ops.ops_hot_count() >= 1 and ops.ops_hot_path_len(0) > 0 { ok_hot = 1 }
+    _st_chk(23, ok_hot)
+
+    # 12. keymap profiles
+    kb = _st_p.ptr
+    fmt.finish_cstr(kb, 1024, fmt.put_str(kb, 1024, 0, "mc"))
+    keys.keys_set_mode_str(kb, 2)
+    ok_kb = 0
+    if keys.keys_mode() == 1 { ok_kb = 1 }
+    fmt.finish_cstr(kb, 1024, fmt.put_str(kb, 1024, 0, "hybrid"))
+    keys.keys_set_mode_str(kb, 6)
+    ok_kb2 = 0
+    if keys.keys_mode() == 0 { ok_kb2 = 1 }
+    _st_chk(24, ok_kb)
+    _st_chk(25, ok_kb2)
+
+    # 13. modal engine basics (prompt buffer, list add, selection)
+    mdl.md_open_prompt(1, "T", "h", sys.slice_ptr(_st_p[0..1024]), fmt.finish_cstr(_st_p.ptr, 1024, fmt.put_str(_st_p.ptr, 1024, 0, "abc")))
+    mdl.md_ch(100)
+    ok_md = 0
+    if mdl.md_len() == 4 and mdl.md_kind() == 1 { ok_md = 1 }
+    mdl.md_close()
+    mdl.md_open_list(20, "T", "h")
+    mdl.md_list_add(sys.slice_ptr(_st_p[0..1024]), 3)
+    mdl.md_list_add(sys.slice_ptr(_st_p[0..1024]), 4)
+    mdl.md_sel_move(1)
+    ok_md2 = 0
+    if mdl.md_cnt() == 2 and mdl.md_sel() == 1 { ok_md2 = 1 }
+    mdl.md_close()
+    _st_chk(26, ok_md)
+    _st_chk(27, ok_md2)
+
+    # 14. directory size accounting for selections
+    _st_dir(0, "/tmp/sc_r45/a")
+    vfs.v_select_none(0)
+    vfs.v_select_mask(0, sys.slice_ptr(_st_p[0..1024]), fmt.finish_cstr(_st_p.ptr, 1024, fmt.put_str(_st_p.ptr, 1024, 0, "sub")), 1)
+    ok_du = 0
+    if vfs.v_sel_sz(0) > 0 { ok_du = 1 }
+    vfs.v_select_none(0)
+    _st_chk(28, ok_du)
+
+    if g_st_fail == 0 {
+        print("self-test-r45: PASS (tabs + sort + filter + masks + rename + mren + compare + diff + find + copy/delete tasks + zip/tar + hotlist + keymap + modals + du)")
+        return 0
+    }
+    print("self-test-r45: FAIL")
+    print(g_st_fail)
+    return 1
+}

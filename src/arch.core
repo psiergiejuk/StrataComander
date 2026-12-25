@@ -1,0 +1,570 @@
+//! Archive support: browse `.zip`, `.tar`, `.tar.gz`/`.tgz` inside the panels,
+//! extract entries (Alt+F9) and create uncompressed `.zip` archives (Alt+F5).
+//!
+//! Pure STRATA: the deflate streams are decoded with `std.compress.zlib_decompress`
+//! by wrapping the raw deflate block in a synthetic 2-byte zlib header (the decoder
+//! never validates the trailing Adler-32, so this is byte-exact for both zip entries
+//! and gzip members).  Everything else is plain parsing of the container formats.
+
+import std.arena
+import std.compress
+import std.fmt
+import std.fs
+import std.sys
+
+const AR_NONE = 0
+const AR_ZIP = 1
+const AR_TAR = 2
+const AR_TGZ = 3
+const AR_MAX_ENTS = 512
+const AR_BUF = 4194304
+
+buf _ar_raw[4194304]
+buf _ar_inf[4194304]
+buf _ar_one[4194304]
+buf _ar_names[65536]
+buf _ar_scratch[1024]
+buf _ar_path[1024]
+buf _ar_hdr[64]
+buf _ar_cd[65536]
+
+table are[512] {
+    noff: i64
+    nlen: i64
+    usize: i64
+    csize: i64
+    crc: i64
+    method: i64
+    isdir: i64
+    doff: i64
+}
+
+table arcd[512] {
+    noff: i64
+    nlen: i64
+    usize: i64
+    csize: i64
+    crc: i64
+    off: i64
+}
+
+var g_ar_fmt, g_ar_cnt, g_ar_len, g_ar_pos, g_ar_cdcnt, g_ar_noff: i64
+var g_ar_out_fd, g_ar_out_len: i64
+
+@no_alloc fn ar_fmt() -> i64 = g_ar_fmt
+@no_alloc fn ar_count() -> i64 = g_ar_cnt
+@no_alloc fn ar_size(i: i64) -> i64 = are.usize[i]
+@no_alloc fn ar_isdir(i: i64) -> i64 = are.isdir[i]
+@no_alloc fn ar_name_ptr(i: i64) -> i64 = _ar_nptr(i)
+@no_alloc fn ar_name_len(i: i64) -> i64 = are.nlen[i]
+
+@no_alloc
+fn _ar_nptr(i: i64) -> i64 {
+    sl = _ar_names[0..65536]
+    return sys.slice_ptr(sl) + are.noff[i]
+}
+
+@no_alloc
+fn _ar_rd8(p: i64) -> i64 = arena.rd8(p)
+
+@no_alloc
+fn _ar_rd16(base: i64, off: i64) -> i64 {
+    return arena.rd8(base + off) | (arena.rd8(base + off + 1) << 8)
+}
+
+@no_alloc
+fn _ar_rd32(base: i64, off: i64) -> i64 {
+    return arena.rd8(base + off) | (arena.rd8(base + off + 1) << 8) | (arena.rd8(base + off + 2) << 16) | (arena.rd8(base + off + 3) << 24)
+}
+
+@no_alloc
+fn _ar_wr16(p: i64, v: i64) {
+    arena.wr8(p, v & 255)
+    arena.wr8(p + 1, (v >> 8) & 255)
+}
+
+@no_alloc
+fn _ar_wr32(p: i64, v: i64) {
+    arena.wr8(p, v & 255)
+    arena.wr8(p + 1, (v >> 8) & 255)
+    arena.wr8(p + 2, (v >> 16) & 255)
+    arena.wr8(p + 3, (v >> 24) & 255)
+}
+
+@no_alloc
+fn _ar_slen(p: i64) -> i64 {
+    i = 0
+    loop i < 1000 and arena.rd8(p + i) != 0 { i += 1 }
+    return i
+}
+
+@no_alloc
+fn _ar_octal(p: i64, n: i64) -> i64 {
+    v = 0
+    for i in 0..n {
+        c = arena.rd8(p + i)
+        if c >= 48 and c <= 55 {
+            v = v * 8 + (c - 48)
+        } else if c == 0 or c == 32 {
+            break
+        } else {
+            break
+        }
+    }
+    return v
+}
+
+@no_alloc
+fn _ar_read_file(path: i64, dst: i64, cap: i64) -> i64 {
+    fd = sys.open(path, 0, 0)
+    if fd < 0 { return -1 }
+    tot = 0
+    loop 1 == 1 {
+        nr = sys.read(fd, dst + tot, cap - tot)
+        if nr == -4 { continue }
+        if nr <= 0 { break }
+        tot += nr
+        if tot >= cap { break }
+    }
+    sys.close(fd)
+    return tot
+}
+
+# Appends an entry name to the rolling name table (sequentially, so entries never
+# overwrite each other) and returns its byte offset.
+@no_alloc
+fn _ar_store_name(src: i64, n: i64) -> i64 {
+    base = sys.slice_ptr(_ar_names[0..65536])
+    off = g_ar_noff
+    start = off
+    i = 0
+    loop i < n and off < 32000 {
+        arena.wr8(base + off, arena.rd8(src + i))
+        off += 1
+        i += 1
+    }
+    arena.wr8(base + off, 0)
+    g_ar_noff = off + 1
+    return start
+}
+
+# --- tar ---
+
+@no_alloc
+fn _ar_parse_tar(base: i64, len: i64) -> i64 {
+    g_ar_cnt = 0
+    pos = 0
+    loop pos + 512 <= len {
+        hdr = base + pos
+        zero = 1
+        for i in 0..512 {
+            if arena.rd8(hdr + i) != 0 {
+                zero = 0
+                break
+            }
+        }
+        if zero == 1 { break }
+        tflag = arena.rd8(hdr + 156)
+        nl = 0
+        loop nl < 100 and arena.rd8(hdr + nl) != 0 { nl += 1 }
+        pfxl = 0
+        loop pfxl < 155 and arena.rd8(hdr + 345 + pfxl) != 0 { pfxl += 1 }
+        sz = _ar_octal(hdr + 124, 12)
+        dataoff = pos + 512
+        blocks = (sz + 511) / 512
+        pos = dataoff + blocks * 512
+        if tflag == 120 or tflag == 103 or tflag == 75 or tflag == 76 { continue }
+        if nl == 0 { continue }
+        nptr = hdr
+        if pfxl > 0 {
+            sp = _ar_scratch.ptr
+            for i in 0..pfxl { arena.wr8(sp + i, arena.rd8(hdr + 345 + i)) }
+            arena.wr8(sp + pfxl, 47)
+            for i in 0..nl { arena.wr8(sp + pfxl + 1 + i, arena.rd8(hdr + i)) }
+            arena.wr8(sp + pfxl + 1 + nl, 0)
+            nptr = sp
+            nl = pfxl + 1 + nl
+        }
+        isdir = 0
+        if tflag == 53 { isdir = 1 }
+        if arena.rd8(nptr + nl - 1) == 47 { isdir = 1 }
+        if g_ar_cnt >= AR_MAX_ENTS { break }
+        i = g_ar_cnt
+        are.noff[i] = _ar_store_name(nptr, nl)
+        are.nlen[i] = nl
+        are.usize[i] = sz
+        are.csize[i] = sz
+        are.crc[i] = 0
+        are.method[i] = 0
+        are.isdir[i] = isdir
+        are.doff[i] = dataoff
+        g_ar_cnt += 1
+    }
+    return g_ar_cnt
+}
+
+# --- gzip -> tar ---
+
+@no_alloc
+fn _ar_gunzip(base: i64, len: i64) -> i64 {
+    if len < 18 { return -1 }
+    if arena.rd8(base) != 31 or arena.rd8(base + 1) != 139 { return -1 }
+    flg = arena.rd8(base + 3)
+    off = 10
+    if (flg & 4) != 0 {
+        xlen = arena.rd8(base + off) | (arena.rd8(base + off + 1) << 8)
+        off += 2 + xlen
+    }
+    if (flg & 8) != 0 {
+        loop off < len and arena.rd8(base + off) != 0 { off += 1 }
+        off += 1
+    }
+    if (flg & 16) != 0 {
+        loop off < len and arena.rd8(base + off) != 0 { off += 1 }
+        off += 1
+    }
+    if (flg & 2) != 0 { off += 2 }
+    if off + 3 >= len { return -1 }
+    # Swap the gzip header for a synthetic zlib header so `zlib_decompress` can run
+    # on the raw deflate payload.  The payload lives in the same buffer as the input,
+    # so copy it forward into the dedicated inflate buffer first.
+    n = len - off
+    ip = sys.slice_ptr(_ar_inf[0..4194304])
+    arena.wr8(ip, 120)
+    arena.wr8(ip + 1, 156)
+    for i in 0..n { arena.wr8(ip + 2 + i, arena.rd8(base + off + i)) }
+    op = sys.slice_ptr(_ar_raw[0..4194304])
+    rc = compress.zlib_decompress(ip, n + 2, op, 4194300)
+    return rc
+}
+
+# --- zip ---
+
+@no_alloc
+fn _ar_parse_zip(base: i64, len: i64) -> i64 {
+    g_ar_cnt = 0
+    if len < 22 { return 0 }
+    start = len - 22
+    if start > len - 65557 { start = len - 65557 }
+    if start < 0 { start = 0 }
+    eocd = -1
+    i = len - 22
+    loop i >= start {
+        if arena.rd8(base + i) == 80 and arena.rd8(base + i + 1) == 75 and arena.rd8(base + i + 2) == 5 and arena.rd8(base + i + 3) == 6 {
+            eocd = i
+            break
+        }
+        i -= 1
+    }
+    if eocd < 0 { return 0 }
+    total = _ar_rd16(base, eocd + 10)
+    cdoff = _ar_rd32(base, eocd + 16)
+    pos = cdoff
+    k = 0
+    loop k < total and k < AR_MAX_ENTS and pos + 46 <= len {
+        if _ar_rd32(base, pos) != 33639248 { break }
+        flags = _ar_rd16(base, pos + 8)
+        method = _ar_rd16(base, pos + 10)
+        crc = _ar_rd32(base, pos + 16)
+        csize = _ar_rd32(base, pos + 20)
+        usize = _ar_rd32(base, pos + 24)
+        nlen = _ar_rd16(base, pos + 28)
+        elen = _ar_rd16(base, pos + 30)
+        clen = _ar_rd16(base, pos + 32)
+        loff = _ar_rd32(base, pos + 42)
+        if pos + 46 + nlen > len { break }
+        namep = base + pos + 46
+        doff = 0
+        if loff + 30 <= len {
+            lnlen = _ar_rd16(base, loff + 26)
+            lelen = _ar_rd16(base, loff + 28)
+            doff = loff + 30 + lnlen + lelen
+        }
+        isdir = 0
+        if nlen > 0 and arena.rd8(namep + nlen - 1) == 47 { isdir = 1 }
+        are.noff[k] = _ar_store_name(namep, nlen)
+        are.nlen[k] = nlen
+        are.usize[k] = usize
+        are.csize[k] = csize
+        are.crc[k] = crc
+        are.method[k] = method
+        are.isdir[k] = isdir
+        are.doff[k] = doff
+        g_ar_cnt += 1
+        pos += 46 + nlen + elen + clen
+        k += 1
+    }
+    return g_ar_cnt
+}
+
+/// Loads an archive into the panel-visible entry table.  Returns the detected format.
+@no_alloc
+fn ar_open(path: i64) -> i64 {
+    g_ar_fmt = AR_NONE
+    g_ar_cnt = 0
+    g_ar_len = 0
+    g_ar_noff = 0
+    base = sys.slice_ptr(_ar_raw[0..4194304])
+    n = _ar_read_file(path, base, 4194300)
+    if n <= 0 { return AR_NONE }
+    g_ar_len = n
+    if n >= 4 and arena.rd8(base) == 80 and arena.rd8(base + 1) == 75 and arena.rd8(base + 2) == 3 and arena.rd8(base + 3) == 4 {
+        g_ar_fmt = AR_ZIP
+        _ar_parse_zip(base, n)
+        return g_ar_fmt
+    }
+    if n >= 4 and arena.rd8(base) == 80 and arena.rd8(base + 1) == 75 and arena.rd8(base + 2) == 5 and arena.rd8(base + 3) == 6 {
+        g_ar_fmt = AR_ZIP
+        return g_ar_fmt
+    }
+    if n >= 2 and arena.rd8(base) == 31 and arena.rd8(base + 1) == 139 {
+        g_ar_fmt = AR_TGZ
+        rc = _ar_gunzip(base, n)
+        if rc <= 0 { return AR_NONE }
+        g_ar_len = rc
+        base2 = sys.slice_ptr(_ar_raw[0..4194304])
+        _ar_parse_tar(base2, rc)
+        return g_ar_fmt
+    }
+    if n >= 512 and arena.rd8(base + 257) == 117 and arena.rd8(base + 258) == 115 and arena.rd8(base + 259) == 116 and arena.rd8(base + 260) == 97 and arena.rd8(base + 261) == 114 {
+        g_ar_fmt = AR_TAR
+        _ar_parse_tar(base, n)
+        return g_ar_fmt
+    }
+    if n >= 512 {
+        # last chance: a tar without ustar magic but with a valid octal size field
+        sz = _ar_octal(base + 124, 12)
+        if sz > 0 and sz < 1000000000 {
+            g_ar_fmt = AR_TAR
+            _ar_parse_tar(base, n)
+            return g_ar_fmt
+        }
+    }
+    return AR_NONE
+}
+
+@no_alloc
+fn ar_ext(path: i64) -> i64 {
+    n = _ar_slen(path)
+    if n < 4 { return 0 }
+    if n >= 4 and arena.rd8(path + n - 4) == 46 and arena.rd8(path + n - 3) == 122 and arena.rd8(path + n - 2) == 105 and arena.rd8(path + n - 1) == 112 { return 1 }
+    if n >= 4 and arena.rd8(path + n - 4) == 46 and arena.rd8(path + n - 3) == 116 and arena.rd8(path + n - 2) == 97 and arena.rd8(path + n - 1) == 114 { return 1 }
+    if n >= 7 and arena.rd8(path + n - 7) == 46 and arena.rd8(path + n - 6) == 116 and arena.rd8(path + n - 5) == 97 and arena.rd8(path + n - 4) == 114 and arena.rd8(path + n - 3) == 46 and arena.rd8(path + n - 2) == 103 and arena.rd8(path + n - 1) == 122 { return 1 }
+    if n >= 4 and arena.rd8(path + n - 4) == 46 and arena.rd8(path + n - 3) == 116 and arena.rd8(path + n - 2) == 103 and arena.rd8(path + n - 1) == 122 { return 1 }
+    return 0
+}
+
+# Creates every missing directory along `base/rel` (rel may contain '/').
+@no_alloc
+fn _ar_mkdirs(base: i64, rel: i64, rel_len: i64) -> i64 {
+    bp = _ar_path.ptr
+    bl = _ar_slen(base)
+    for i in 0..bl { arena.wr8(bp + i, arena.rd8(base + i)) }
+    pos = bl
+    if pos > 0 and arena.rd8(bp + pos - 1) != 47 {
+        arena.wr8(bp + pos, 47)
+        pos += 1
+    }
+    for i in 0..rel_len {
+        if pos < 1000 { arena.wr8(bp + pos, arena.rd8(rel + i)) }
+        pos += 1
+    }
+    arena.wr8(bp + pos, 0)
+    # second pass: create every intermediate directory (each prefix is copied to
+    # _ar_scratch so the finished path in _ar_path is never modified).
+    for j in bl..pos {
+        if arena.rd8(bp + j) == 47 and j > 1 { _ar_mk_one(bp, j) }
+    }
+    return pos
+}
+
+@no_alloc
+fn _ar_mk_one(bp: i64, n: i64) -> i64 {
+    cp2 = _ar_scratch.ptr
+    for j in 0..n { arena.wr8(cp2 + j, arena.rd8(bp + j)) }
+    arena.wr8(cp2 + n, 0)
+    return sys.mkdir(cp2, 493)
+}
+
+@no_alloc
+fn _ar_write_file(dst: i64, ptr: i64, n: i64) -> i64 {
+    fd = sys.open(dst, 577, 420)
+    if fd < 0 { return -2 }
+    off = 0
+    loop off < n {
+        nw = sys.write(fd, ptr + off, n - off)
+        if nw == -4 { continue }
+        if nw <= 0 {
+            sys.close(fd)
+            return -4
+        }
+        off += nw
+    }
+    sys.close(fd)
+    return 0
+}
+
+/// Extracts entry `i` (or all entries when `i < 0`) below `dst_dir`.
+@no_alloc
+fn ar_extract(i: i64, dst_dir: i64) -> i64 {
+    if g_ar_cnt <= 0 { return -1 }
+    written = 0
+    k = i
+    last = i
+    if i < 0 {
+        k = 0
+        last = g_ar_cnt - 1
+    }
+    loop k <= last {
+        if k < 0 or k >= g_ar_cnt { break }
+        nl = are.nlen[k]
+        np = _ar_nptr(k)
+        if are.isdir[k] == 1 {
+            _ar_mkdirs(dst_dir, np, nl)
+            sys.mkdir(_ar_path.ptr, 493)
+        } else {
+            _ar_mkdirs(dst_dir, np, nl)
+            rc = 0
+            if are.method[k] == 0 {
+                base = sys.slice_ptr(_ar_raw[0..4194304])
+                if are.doff[k] + are.usize[k] > g_ar_len { return -6 }
+                rc = _ar_write_file(_ar_path.ptr, base + are.doff[k], are.usize[k])
+            } else if are.method[k] == 8 {
+                base = sys.slice_ptr(_ar_raw[0..4194304])
+                if are.doff[k] + are.csize[k] > g_ar_len { return -6 }
+                ip = sys.slice_ptr(_ar_inf[0..4194304])
+                arena.wr8(ip, 120)
+                arena.wr8(ip + 1, 156)
+                for b in 0..are.csize[k] { arena.wr8(ip + 2 + b, arena.rd8(base + are.doff[k] + b)) }
+                op = sys.slice_ptr(_ar_one[0..4194304])
+                out = compress.zlib_decompress(ip, are.csize[k] + 2, op, 4194300)
+                if out < 0 { return -7 }
+                rc = _ar_write_file(_ar_path.ptr, op, out)
+            } else {
+                return -8
+            }
+            if rc != 0 { return rc }
+            written += 1
+        }
+        k += 1
+    }
+    return written
+}
+
+# --- zip writer (stored entries only, deterministic, no heap) ---
+
+@no_alloc
+fn _ar_fmt_lh(name: i64, nl: i64, crc: i64, sz: i64) -> i64 {
+    hp = _ar_hdr.ptr
+    _ar_wr32(hp, 67324752)
+    _ar_wr16(hp + 4, 20)
+    _ar_wr16(hp + 6, 0)
+    _ar_wr16(hp + 8, 0)
+    _ar_wr16(hp + 10, 0)
+    _ar_wr16(hp + 12, 33)
+    _ar_wr32(hp + 14, crc)
+    _ar_wr32(hp + 18, sz)
+    _ar_wr32(hp + 22, sz)
+    _ar_wr16(hp + 26, nl)
+    _ar_wr16(hp + 28, 0)
+    return 0
+}
+
+@no_alloc
+fn ar_create_begin(out_path: i64) -> i64 {
+    g_ar_out_fd = sys.open(out_path, 577, 420)
+    g_ar_out_len = 0
+    g_ar_cdcnt = 0
+    if g_ar_out_fd < 0 { return -1 }
+    return 0
+}
+
+/// Adds one regular file (stored, method 0) under `name`.
+@no_alloc
+fn ar_create_add(src_path: i64, name: i64, nl: i64) -> i64 {
+    if g_ar_out_fd < 0 { return -1 }
+    if g_ar_cdcnt >= AR_MAX_ENTS { return -2 }
+    base = sys.slice_ptr(_ar_raw[0..4194304])
+    n = _ar_read_file(src_path, base, 4194300)
+    if n < 0 { return -3 }
+    crc = compress.crc32(base, n)
+    _ar_fmt_lh(name, nl, crc, n)
+    hp = _ar_hdr.ptr
+    off = g_ar_out_len
+    if sys.write(g_ar_out_fd, hp, 30) != 30 { return -4 }
+    if sys.write(g_ar_out_fd, name, nl) != nl { return -4 }
+    if n > 0 {
+        if sys.write(g_ar_out_fd, base, n) != n { return -4 }
+    }
+    g_ar_out_len = off + 30 + nl + n
+    i = g_ar_cdcnt
+    arcd.nlen[i] = nl
+    arcd.usize[i] = n
+    arcd.csize[i] = n
+    arcd.crc[i] = crc
+    arcd.off[i] = off
+    # keep the entry name in a dedicated slice of the name buffer (upper half)
+    nstore = 32768 + i * 128
+    b2 = sys.slice_ptr(_ar_names[0..65536])
+    for k in 0..nl {
+        if k < 127 { arena.wr8(b2 + nstore + k, arena.rd8(name + k)) }
+    }
+    arena.wr8(b2 + nstore + nl, 0)
+    arcd.noff[i] = nstore
+    g_ar_cdcnt += 1
+    return 0
+}
+
+@no_alloc
+fn ar_create_end() -> i64 {
+    if g_ar_out_fd < 0 { return -1 }
+    cd_start = g_ar_out_len
+    b2 = sys.slice_ptr(_ar_names[0..65536])
+    for i in 0..g_ar_cdcnt {
+        hp = _ar_hdr.ptr
+        nl = arcd.nlen[i]
+        _ar_wr32(hp, 33639248)
+        _ar_wr16(hp + 4, 20)
+        _ar_wr16(hp + 6, 20)
+        _ar_wr16(hp + 8, 0)
+        _ar_wr16(hp + 10, 0)
+        _ar_wr16(hp + 12, 0)
+        _ar_wr16(hp + 14, 33)
+        _ar_wr32(hp + 16, arcd.crc[i])
+        _ar_wr32(hp + 20, arcd.csize[i])
+        _ar_wr32(hp + 24, arcd.usize[i])
+        _ar_wr16(hp + 28, nl)
+        _ar_wr16(hp + 30, 0)
+        _ar_wr16(hp + 32, 0)
+        _ar_wr16(hp + 34, 0)
+        _ar_wr16(hp + 36, 0)
+        _ar_wr32(hp + 38, 0)
+        _ar_wr32(hp + 42, arcd.off[i])
+        if sys.write(g_ar_out_fd, hp, 46) != 46 { return -4 }
+        if sys.write(g_ar_out_fd, b2 + arcd.noff[i], nl) != nl { return -4 }
+        g_ar_out_len += 46 + nl
+    }
+    cd_size = g_ar_out_len - cd_start
+    hp = _ar_hdr.ptr
+    _ar_wr32(hp, 101010256)
+    _ar_wr16(hp + 4, 0)
+    _ar_wr16(hp + 6, 0)
+    _ar_wr16(hp + 8, g_ar_cdcnt)
+    _ar_wr16(hp + 10, g_ar_cdcnt)
+    _ar_wr32(hp + 12, cd_size)
+    _ar_wr32(hp + 16, cd_start)
+    _ar_wr16(hp + 20, 0)
+    if sys.write(g_ar_out_fd, hp, 22) != 22 { return -4 }
+    sys.close(g_ar_out_fd)
+    g_ar_out_fd = -1
+    return g_ar_cdcnt
+}
+
+@no_alloc
+fn ar_abort() -> i64 {
+    if g_ar_out_fd >= 0 {
+        sys.close(g_ar_out_fd)
+        g_ar_out_fd = -1
+    }
+    return 0
+}

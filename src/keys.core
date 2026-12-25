@@ -1,0 +1,220 @@
+//! Keymap layer.  `strcomander.toml` may set `[keys] keymap = "hybrid" | "mc" | "tc"`.
+//! Every binding is exposed as a predicate so `main.core` stays readable and the three
+//! profiles can differ without scattering magic numbers around the event loop.
+//!
+//! evdev key codes (linux/input-event-codes.h subset):
+//!   Esc 1, Tab 15, Q 16, W 17, T 20, U 22, O 24, S 31, D 32, G 34, H 35,
+//!   M 50, X 45, C 46, V 47, Enter 28, Backspace 14, Space 57, Backslash 43,
+//!   F1 59 .. F10 68, KP* 55, KP- 74, KP+ 78, Left 105, Right 106, Up 103, Down 108
+
+import std.arena
+import std.fmt
+import std.sys
+
+var g_keys_mode: i64
+buf _keys_name[8]
+
+@no_alloc fn keys_mode() -> i64 = g_keys_mode
+@no_alloc fn keys_name_ptr() -> i64 = _keys_name.ptr
+@no_alloc fn keys_name_len() -> i64 = 6
+
+@no_alloc
+fn keys_set_mode_str(ptr: i64, len: i64) -> i64 {
+    m = 0
+    if len == 2 and arena.rd8(ptr) == 109 and arena.rd8(ptr + 1) == 99 { m = 1 }
+    if len == 2 and arena.rd8(ptr) == 116 and arena.rd8(ptr + 1) == 99 { m = 2 }
+    g_keys_mode = m
+    kmp = _keys_name.ptr
+    if m == 1 {
+        arena.wr8(kmp, 109)
+        arena.wr8(kmp + 1, 99)
+        arena.wr8(kmp + 2, 0)
+    } else if m == 2 {
+        arena.wr8(kmp, 116)
+        arena.wr8(kmp + 1, 99)
+        arena.wr8(kmp + 2, 0)
+    } else {
+        arena.wr8(kmp, 104)
+        arena.wr8(kmp + 1, 121)
+        arena.wr8(kmp + 2, 98)
+        arena.wr8(kmp + 3, 114)
+        arena.wr8(kmp + 4, 105)
+        arena.wr8(kmp + 5, 100)
+        arena.wr8(kmp + 6, 0)
+    }
+    return g_keys_mode
+}
+
+@no_alloc
+fn _m(ctrl: i64, alt: i64, shift: i64) -> i64 {
+    return ctrl * 1 + alt * 2 + shift * 4
+}
+
+# --- tabs ---
+@no_alloc fn k_new_tab(kc: i64, c: i64, a: i64, s: i64) -> i64 {
+    if c == 1 and a == 0 and kc == 20 { return 1 }
+    return 0
+}
+@no_alloc fn k_close_tab(kc: i64, c: i64, a: i64, s: i64) -> i64 {
+    if c == 1 and a == 0 and kc == 17 { return 1 }
+    return 0
+}
+@no_alloc fn k_next_tab(kc: i64, c: i64, a: i64, s: i64) -> i64 {
+    if c == 1 and kc == 15 and s == 0 { return 1 }
+    return 0
+}
+@no_alloc fn k_prev_tab(kc: i64, c: i64, a: i64, s: i64) -> i64 {
+    if c == 1 and kc == 15 and s == 1 { return 1 }
+    return 0
+}
+
+# --- rename (user request: F2 is rename everywhere, Shift+F6 kept as an alias) ---
+@no_alloc fn k_rename(kc: i64, c: i64, a: i64, s: i64) -> i64 {
+    if kc == 60 and c == 0 and a == 0 and s == 0 { return 1 }
+    if kc == 64 and c == 0 and a == 0 and s == 1 { return 1 }
+    return 0
+}
+
+# --- menus / overlays ---
+@no_alloc fn k_usermenu(kc: i64, c: i64, a: i64, s: i64) -> i64 {
+    if kc == 67 and a == 0 and c == 0 { return 1 }
+    if kc == 60 and a == 1 and c == 0 { return 1 }
+    return 0
+}
+@no_alloc fn k_tools(kc: i64, c: i64, a: i64, s: i64) -> i64 {
+    if kc == 20 and a == 1 and c == 0 { return 1 }
+    return 0
+}
+@no_alloc fn k_goto(kc: i64, c: i64, a: i64, s: i64) -> i64 {
+    if kc == 34 and c == 1 and a == 0 { return 1 }
+    return 0
+}
+@no_alloc fn k_console(kc: i64, c: i64, a: i64, s: i64) -> i64 {
+    if kc == 24 and c == 1 and a == 0 { return 1 }
+    if g_keys_mode == 0 and kc == 45 and c == 1 and a == 0 { return 1 }
+    return 0
+}
+
+# --- hotlist ---
+@no_alloc fn k_hotlist(kc: i64, c: i64, a: i64, s: i64) -> i64 {
+    if kc == 32 and c == 1 and a == 0 { return 1 }
+    return 0
+}
+@no_alloc fn k_hotadd(kc: i64, c: i64, a: i64, s: i64) -> i64 {
+    if kc == 43 and c == 1 and a == 0 { return 1 }
+    return 0
+}
+
+# --- search / filter / compare / multi-rename ---
+@no_alloc fn k_find(kc: i64, c: i64, a: i64, s: i64) -> i64 {
+    if kc == 65 and a == 1 and c == 0 { return 1 }
+    return 0
+}
+@no_alloc fn k_filter(kc: i64, c: i64, a: i64, s: i64) -> i64 {
+    if kc == 31 and c == 1 and a == 0 { return 1 }
+    return 0
+}
+@no_alloc fn k_compare(kc: i64, c: i64, a: i64, s: i64) -> i64 {
+    if kc == 60 and s == 1 and a == 0 and c == 0 { return 1 }
+    return 0
+}
+@no_alloc fn k_mren(kc: i64, c: i64, a: i64, s: i64) -> i64 {
+    if kc == 50 and c == 1 and a == 0 { return 1 }
+    return 0
+}
+
+# --- pane layout ---
+@no_alloc fn k_swap(kc: i64, c: i64, a: i64, s: i64) -> i64 {
+    if kc == 22 and c == 1 and a == 0 { return 1 }
+    return 0
+}
+@no_alloc fn k_sync_left(kc: i64, c: i64, a: i64, s: i64) -> i64 {
+    if kc == 105 and c == 1 and a == 0 { return 1 }
+    return 0
+}
+@no_alloc fn k_sync_right(kc: i64, c: i64, a: i64, s: i64) -> i64 {
+    if kc == 106 and c == 1 and a == 0 { return 1 }
+    return 0
+}
+@no_alloc fn k_hidden(kc: i64, c: i64, a: i64, s: i64) -> i64 {
+    if kc == 35 and c == 1 and a == 0 { return 1 }
+    return 0
+}
+@no_alloc fn k_back(kc: i64, c: i64, a: i64, s: i64) -> i64 {
+    if kc == 105 and a == 1 and c == 0 { return 1 }
+    return 0
+}
+@no_alloc fn k_fwd(kc: i64, c: i64, a: i64, s: i64) -> i64 {
+    if kc == 106 and a == 1 and c == 0 { return 1 }
+    return 0
+}
+@no_alloc fn k_refresh(kc: i64, c: i64, a: i64, s: i64) -> i64 {
+    if kc == 19 and c == 1 and a == 0 { return 1 }
+    return 0
+}
+
+# --- command line insertion ---
+@no_alloc fn k_ins_name(kc: i64, c: i64, a: i64, s: i64) -> i64 {
+    if kc == 28 and a == 1 and c == 0 { return 1 }
+    return 0
+}
+@no_alloc fn k_ins_path(kc: i64, c: i64, a: i64, s: i64) -> i64 {
+    if kc == 28 and c == 1 and a == 0 { return 1 }
+    return 0
+}
+
+# --- clipboard (in-app) ---
+@no_alloc fn k_clip_copy(kc: i64, c: i64, a: i64, s: i64) -> i64 {
+    if kc == 46 and c == 1 and s == 1 and a == 0 { return 1 }
+    return 0
+}
+@no_alloc fn k_clip_paste(kc: i64, c: i64, a: i64, s: i64) -> i64 {
+    if kc == 47 and c == 1 and s == 1 and a == 0 { return 1 }
+    return 0
+}
+
+# --- sorting (MC/TC Ctrl+F3..Ctrl+F7) ---
+@no_alloc fn k_sort_name(kc: i64, c: i64, a: i64, s: i64) -> i64 {
+    if kc == 61 and c == 1 and a == 0 { return 1 }
+    return 0
+}
+@no_alloc fn k_sort_ext(kc: i64, c: i64, a: i64, s: i64) -> i64 {
+    if kc == 62 and c == 1 and a == 0 { return 1 }
+    return 0
+}
+@no_alloc fn k_sort_size(kc: i64, c: i64, a: i64, s: i64) -> i64 {
+    if kc == 63 and c == 1 and a == 0 { return 1 }
+    return 0
+}
+@no_alloc fn k_sort_date(kc: i64, c: i64, a: i64, s: i64) -> i64 {
+    if kc == 64 and c == 1 and a == 0 { return 1 }
+    return 0
+}
+@no_alloc fn k_sort_none(kc: i64, c: i64, a: i64, s: i64) -> i64 {
+    if kc == 65 and c == 1 and a == 0 { return 1 }
+    return 0
+}
+
+# --- selection masks on the numeric keypad ---
+@no_alloc fn k_mask(kc: i64, c: i64, a: i64, s: i64) -> i64 {
+    if kc == 78 { return 1 }
+    return 0
+}
+@no_alloc fn k_unmask(kc: i64, c: i64, a: i64, s: i64) -> i64 {
+    if kc == 74 { return 1 }
+    return 0
+}
+@no_alloc fn k_invert(kc: i64, c: i64, a: i64, s: i64) -> i64 {
+    if kc == 55 { return 1 }
+    return 0
+}
+
+# --- archives ---
+@no_alloc fn k_pack(kc: i64, c: i64, a: i64, s: i64) -> i64 {
+    if kc == 63 and a == 1 and c == 0 { return 1 }
+    return 0
+}
+@no_alloc fn k_unpack(kc: i64, c: i64, a: i64, s: i64) -> i64 {
+    if kc == 67 and a == 1 and c == 0 { return 1 }
+    return 0
+}

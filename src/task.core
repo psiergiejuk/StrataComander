@@ -1,0 +1,602 @@
+//! Resumable file-operation engine: plan -> execute in bounded steps.
+//!
+//! `F5 Copy`, `F6 Move`, `F8 Delete` (including every selected entry) first build a
+//! flat plan of small steps (mkdir / copy / unlink / rmdir / rename).  The main loop
+//! then calls `task_step()` and re-renders between steps, so the UI can show a live
+//! progress bar, the current file name and overwrite-conflict prompts even for
+//! multi-gigabyte copies.  Nothing is recursive at execution time, so the stack stays
+//! flat no matter how deep the tree is.
+//!
+//! Zero libc, zero heap: static plan table (512 steps) and 262144-byte copy buffer.
+
+import std.arena
+import std.atomic
+import std.fmt
+import std.fs
+import std.sys
+import vfs
+
+const TK_MAX = 512
+const TK_MKDIR = 0
+const TK_COPY = 1
+const TK_DEL_FILE = 2
+const TK_DEL_DIR = 3
+const TK_MOVE = 4
+const TK_MOVE_FB = 5
+const TK_OP_COPY = 1
+const TK_OP_MOVE = 2
+const TK_OP_DELETE = 3
+const TK_CHUNK = 262144
+
+buf _tk_paths[524288]
+buf _tk_walk[65536]
+buf _tk_buf[262144]
+buf _tk_label[512]
+buf _tk_tmp[1024]
+buf _tk_stat[144]
+buf _tk_dents[16384]
+
+table tki[512] {
+    kind: i64
+    sz: i64
+    src_pane: i64
+    idx: i64
+}
+
+var g_tk_cnt, g_tk_pos, g_tk_total, g_tk_done, g_tk_active, g_tk_op, g_tk_err: i64
+var g_tk_conflict, g_tk_ow_all, g_tk_skip_all, g_tk_cur_ow: i64
+var g_tk_fd_in, g_tk_fd_out, g_tk_left, g_tk_depth: i64
+var g_tk_made, g_tk_files, g_tk_dirs, g_tk_bytes: i64
+var g_tk_src_pane, g_tk_dst_pane: i64
+
+@no_alloc
+fn _tk_src(i: i64) -> i64 {
+    sl = _tk_paths[0..524288]
+    return sys.slice_ptr(sl) + i * 1024
+}
+
+@no_alloc fn _tk_dst(i: i64) -> i64 = _tk_src(i) + 512
+
+@no_alloc
+fn _tk_slen(p: i64) -> i64 {
+    i = 0
+    loop i < 500 and arena.rd8(p + i) != 0 { i += 1 }
+    return i
+}
+
+@no_alloc
+fn _tk_copy(src: i64, dst: i64, cap: i64) -> i64 {
+    n = _tk_slen(src)
+    if n > cap - 1 { n = cap - 1 }
+    for i in 0..n { arena.wr8(dst + i, arena.rd8(src + i)) }
+    arena.wr8(dst + n, 0)
+    return n
+}
+
+@no_alloc
+fn _tk_join(dir: i64, name: i64, nl: i64, dst: i64, cap: i64) -> i64 {
+    dl = _tk_slen(dir)
+    if dl > cap - 2 { dl = cap - 2 }
+    for i in 0..dl { arena.wr8(dst + i, arena.rd8(dir + i)) }
+    pos = dl
+    if pos > 0 and arena.rd8(dst + pos - 1) != 47 {
+        arena.wr8(dst + pos, 47)
+        pos += 1
+    }
+    for i in 0..nl {
+        if pos < cap - 1 {
+            arena.wr8(dst + pos, arena.rd8(name + i))
+            pos += 1
+        }
+    }
+    arena.wr8(dst + pos, 0)
+    return pos
+}
+
+@no_alloc
+fn _tk_base_ptr(p: i64) -> i64 {
+    n = _tk_slen(p)
+    i = n
+    loop i > 0 and arena.rd8(p + i - 1) != 47 { i -= 1 }
+    return p + i
+}
+
+@no_alloc
+fn _tk_set_label(msg: []u8, name: i64, nl: i64) -> i64 {
+    bp = _tk_label.ptr
+    m = fmt.put_str(bp, 512, 0, msg)
+    for i in 0..nl {
+        if m < 500 {
+            arena.wr8(bp + m, arena.rd8(name + i))
+            m += 1
+        }
+    }
+    arena.wr8(bp + m, 0)
+    return m
+}
+
+# --- plan construction ---
+
+@no_alloc
+fn _tk_reset() -> i64 {
+    g_tk_cnt = 0
+    g_tk_pos = 0
+    g_tk_total = 0
+    g_tk_done = 0
+    g_tk_active = 0
+    g_tk_err = 0
+    g_tk_conflict = 0
+    g_tk_ow_all = 0
+    g_tk_skip_all = 0
+    g_tk_cur_ow = 0
+    g_tk_fd_in = -1
+    g_tk_fd_out = -1
+    g_tk_left = 0
+    g_tk_made = 0
+    g_tk_files = 0
+    g_tk_dirs = 0
+    g_tk_bytes = 0
+    g_tk_depth = 0
+    arena.wr8(_tk_label.ptr, 0)
+    return 0
+}
+
+@no_alloc
+fn _tk_add(kind: i64, src: i64, dst: i64, sz: i64) -> i64 {
+    if g_tk_cnt >= TK_MAX {
+        g_tk_err = -9
+        return -1
+    }
+    i = g_tk_cnt
+    _tk_copy(src, _tk_src(i), 512)
+    _tk_copy(dst, _tk_dst(i), 512)
+    tki.kind[i] = kind
+    tki.sz[i] = sz
+    if kind == TK_COPY or kind == TK_MOVE_FB { g_tk_total += sz }
+    g_tk_cnt += 1
+    return i
+}
+
+@no_alloc
+fn _tk_wp(depth: i64, off: i64) -> i64 {
+    sl = _tk_walk[0..65536]
+    return sys.slice_ptr(sl) + depth * 2048 + off
+}
+
+# Recursively queues mkdir + copy steps for the source tree.
+@no_alloc
+fn _tk_plan_copy_tree(src: i64, dst: i64, depth: i64) -> i64 {
+    if depth > 24 { return -10 }
+    dsl = _tk_dents[0..16384]
+    dp = sys.slice_ptr(dsl)
+    ssl = _tk_stat[0..144]
+    sp = sys.slice_ptr(ssl)
+    fd = sys.open(src, 65536, 0)
+    if fd < 0 { return -1 }
+    loop 1 == 1 {
+        nr = sys.getdents64(fd, dp, 16384)
+        if nr <= 0 { break }
+        off = 0
+        loop off < nr {
+            reclen = fs.rd_u16(dp + off + 16)
+            if reclen <= 0 { break }
+            np = dp + off + 19
+            nl = _tk_slen(np)
+            skip = 0
+            if nl == 0 { skip = 1 }
+            if nl == 1 and arena.rd8(np) == 46 { skip = 1 }
+            if nl == 2 and arena.rd8(np) == 46 and arena.rd8(np + 1) == 46 { skip = 1 }
+            if skip == 0 {
+                cs = _tk_wp(depth + 1, 0)
+                cd = _tk_wp(depth + 1, 1024)
+                _tk_join(src, np, nl, cs, 1000)
+                _tk_join(dst, np, nl, cd, 1000)
+                mode = 0
+                sz = 0
+                if sys.lstat(cs, sp) == 0 {
+                    mode = fs.rd_u32(sp + 24)
+                    sz = atomic.load(sp + 48)
+                }
+                ft = mode & 61440
+                if ft == 16384 {
+                    _tk_add(TK_MKDIR, cs, cd, 0)
+                    _tk_plan_copy_tree(cs, cd, depth + 1)
+                } else if ft == 32768 {
+                    if _tk_add(TK_COPY, cs, cd, sz) < 0 {
+                        sys.close(fd)
+                        return g_tk_err
+                    }
+                }
+            }
+            off += reclen
+        }
+    }
+    sys.close(fd)
+    return 0
+}
+
+# Post-order delete plan: files first, then the directory itself.
+@no_alloc
+fn _tk_plan_del_tree(path: i64, depth: i64) -> i64 {
+    if depth > 24 { return -10 }
+    dsl = _tk_dents[0..16384]
+    dp = sys.slice_ptr(dsl)
+    ssl = _tk_stat[0..144]
+    sp = sys.slice_ptr(ssl)
+    fd = sys.open(path, 65536, 0)
+    if fd < 0 {
+        _tk_add(TK_DEL_FILE, path, path, 0)
+        return 0
+    }
+    loop 1 == 1 {
+        nr = sys.getdents64(fd, dp, 16384)
+        if nr <= 0 { break }
+        off = 0
+        loop off < nr {
+            reclen = fs.rd_u16(dp + off + 16)
+            if reclen <= 0 { break }
+            np = dp + off + 19
+            nl = _tk_slen(np)
+            skip = 0
+            if nl == 0 { skip = 1 }
+            if nl == 1 and arena.rd8(np) == 46 { skip = 1 }
+            if nl == 2 and arena.rd8(np) == 46 and arena.rd8(np + 1) == 46 { skip = 1 }
+            if skip == 0 {
+                cs = _tk_wp(depth + 1, 0)
+                _tk_join(path, np, nl, cs, 1000)
+                mode = 0
+                sz = 0
+                if sys.lstat(cs, sp) == 0 {
+                    mode = fs.rd_u32(sp + 24)
+                    sz = atomic.load(sp + 48)
+                }
+                ft = mode & 61440
+                if ft == 16384 {
+                    _tk_plan_del_tree(cs, depth + 1)
+                } else {
+                    if _tk_add(TK_DEL_FILE, cs, cs, sz) < 0 {
+                        sys.close(fd)
+                        return g_tk_err
+                    }
+                }
+            }
+            off += reclen
+        }
+    }
+    sys.close(fd)
+    _tk_add(TK_DEL_DIR, path, path, 0)
+    return 0
+}
+
+@no_alloc
+fn _tk_plan_entry(p: i64, idx: i64, dst_pane: i64, op: i64) -> i64 {
+    sp = _tk_tmp.ptr
+    sl = vfs.v_child_path_into(p, idx, sp, 1000)
+    if sl <= 0 { return -1 }
+    knd = vfs.v_eget(p, idx, 2)
+    if op == TK_OP_DELETE {
+        if knd == 1 {
+            return _tk_plan_del_tree(sp, 0)
+        }
+        return _tk_add(TK_DEL_FILE, sp, sp, vfs.v_eget(p, idx, 1))
+    }
+    dp = _tk_tmp.ptr + 512
+    dl = vfs.v_path_len(dst_pane)
+    _tk_copy(vfs.v_path_ptr(dst_pane), dp, 500)
+    nl = vfs.v_eget(p, idx, 0)
+    np = vfs.v_name_ptr(p, idx)
+    _tk_join(dp, np, nl, dp, 500)
+    if op == TK_OP_MOVE {
+        _tk_add(TK_MOVE, sp, dp, vfs.v_eget(p, idx, 1))
+        return 0
+    }
+    if knd == 1 {
+        _tk_add(TK_MKDIR, sp, dp, 0)
+        return _tk_plan_copy_tree(sp, dp, 0)
+    }
+    return _tk_add(TK_COPY, sp, dp, vfs.v_eget(p, idx, 1))
+}
+
+# --- public API ---
+
+@no_alloc fn task_active() -> i64 = g_tk_active
+@no_alloc fn task_conflict() -> i64 = g_tk_conflict
+@no_alloc fn task_cnt() -> i64 = g_tk_cnt
+@no_alloc fn task_pos() -> i64 = g_tk_pos
+@no_alloc fn task_total_bytes() -> i64 = g_tk_total
+@no_alloc fn task_done_bytes() -> i64 = g_tk_done
+@no_alloc fn task_err() -> i64 = g_tk_err
+@no_alloc fn task_op() -> i64 = g_tk_op
+@no_alloc fn task_files() -> i64 = g_tk_files
+@no_alloc fn task_dirs() -> i64 = g_tk_dirs
+@no_alloc fn task_trunc() -> i64 = g_tk_err
+@no_alloc fn task_label_ptr() -> i64 = _tk_label.ptr
+@no_alloc fn task_label_len() -> i64 = _tk_slen(_tk_label.ptr)
+
+@no_alloc
+fn task_label_at(i: i64) -> i64 {
+    if i < 0 or i >= g_tk_cnt { return 0 }
+    return _tk_base_ptr(_tk_src(i))
+}
+
+@no_alloc
+fn task_label_at_len(i: i64) -> i64 {
+    if i < 0 or i >= g_tk_cnt { return 0 }
+    return _tk_slen(_tk_base_ptr(_tk_src(i)))
+}
+
+/// Builds the plan for `op` (TK_OP_*) over the selection (or the cursor entry).
+@no_alloc
+fn task_start(op: i64, src_pane: i64, dst_pane: i64) -> i64 {
+    _tk_reset()
+    g_tk_op = op
+    g_tk_src_pane = src_pane
+    g_tk_dst_pane = dst_pane
+    sel = vfs.v_sel_cnt(src_pane)
+    n = 0
+    if sel > 0 {
+        for k in 0..sel {
+            idx = vfs.v_sel_get(src_pane, k)
+            if idx < 0 { continue }
+            if vfs.v_eget(src_pane, idx, 0) == 2 {
+                np = vfs.v_name_ptr(src_pane, idx)
+                if arena.rd8(np) == 46 and arena.rd8(np + 1) == 46 { continue }
+            }
+            if _tk_plan_entry(src_pane, idx, dst_pane, op) < 0 { n = -1 }
+        }
+    } else {
+        cur = vfs.v_pget(src_pane, 1)
+        np = vfs.v_name_ptr(src_pane, cur)
+        nl = vfs.v_eget(src_pane, cur, 0)
+        if nl == 2 and arena.rd8(np) == 46 and arena.rd8(np + 1) == 46 { return -8 }
+        n = _tk_plan_entry(src_pane, cur, dst_pane, op)
+    }
+    if n < 0 and g_tk_err != 0 { return g_tk_err }
+    if g_tk_cnt <= 0 { return -1 }
+    g_tk_active = 1
+    return g_tk_cnt
+}
+
+@no_alloc
+fn _tk_close_fds() {
+    if g_tk_fd_in >= 0 {
+        sys.close(g_tk_fd_in)
+        g_tk_fd_in = -1
+    }
+    if g_tk_fd_out >= 0 {
+        sys.close(g_tk_fd_out)
+        g_tk_fd_out = -1
+    }
+}
+
+@no_alloc
+fn _tk_finish() -> i64 {
+    _tk_close_fds()
+    g_tk_active = 0
+    vfs.v_select_none(0)
+    vfs.v_select_none(1)
+    vfs.v_refresh(g_tk_src_pane)
+    if g_tk_dst_pane != g_tk_src_pane { vfs.v_refresh(g_tk_dst_pane) }
+    vfs.v_load_preview(g_tk_src_pane)
+    return 0
+}
+
+/// Executes one bounded step.  Returns 1 while the task is still running.
+@no_alloc
+fn task_step() -> i64 {
+    if g_tk_active == 0 { return 0 }
+    if g_tk_conflict == 1 { return 1 }
+    if g_tk_err < 0 {
+        _tk_finish()
+        g_tk_err = -1
+        return 0
+    }
+    loop 1 == 1 {
+        if g_tk_pos >= g_tk_cnt {
+            _tk_finish()
+            return 0
+        }
+        i = g_tk_pos
+        sp = _tk_src(i)
+        dp = _tk_dst(i)
+        kind = tki.kind[i]
+        lbl = _tk_base_ptr(sp)
+        _tk_set_label("", lbl, _tk_slen(lbl))
+        if kind == TK_MKDIR {
+            sys.mkdir(dp, 493)
+            g_tk_dirs += 1
+            g_tk_made += 1
+            g_tk_pos += 1
+            continue
+        }
+        if kind == TK_DEL_FILE {
+            sys.unlink(sp)
+            g_tk_files += 1
+            g_tk_pos += 1
+            continue
+        }
+        if kind == TK_DEL_DIR {
+            sys.rmdir(sp)
+            g_tk_dirs += 1
+            g_tk_pos += 1
+            continue
+        }
+        if kind == TK_MOVE {
+            if g_tk_cur_ow == 0 and g_tk_ow_all == 0 {
+                if fs.exists(dp) == 1 {
+                    if g_tk_skip_all == 1 {
+                        g_tk_pos += 1
+                        continue
+                    }
+                    g_tk_conflict = 1
+                    return 1
+                }
+            }
+            rc = sys.rename(sp, dp)
+            if rc == 0 {
+                g_tk_files += 1
+                g_tk_done += tki.sz[i]
+                g_tk_pos += 1
+                continue
+            }
+            # cross-device: fall back to copy-then-unlink for regular files
+            if fs.is_dir(sp) == 1 {
+                g_tk_err = -11
+                g_tk_pos += 1
+                continue
+            }
+            tki.kind[i] = TK_MOVE_FB
+            kind = TK_MOVE_FB
+        }
+        # TK_COPY / TK_MOVE_FB: chunked streaming with persistent descriptors
+        if g_tk_fd_in < 0 {
+            if g_tk_cur_ow == 0 and g_tk_ow_all == 0 {
+                if fs.exists(dp) == 1 {
+                    if g_tk_skip_all == 1 {
+                        g_tk_pos += 1
+                        continue
+                    }
+                    g_tk_conflict = 1
+                    _tk_set_label("", lbl, _tk_slen(lbl))
+                    return 1
+                }
+            }
+            g_tk_fd_in = sys.open(sp, 0, 0)
+            if g_tk_fd_in < 0 {
+                g_tk_err = -2
+                return 1
+            }
+            g_tk_fd_out = sys.open(dp, 577, 420)
+            if g_tk_fd_out < 0 {
+                sys.close(g_tk_fd_in)
+                g_tk_fd_in = -1
+                g_tk_err = -3
+                return 1
+            }
+            g_tk_left = tki.sz[i]
+            if g_tk_left <= 0 { g_tk_left = 1 }
+            g_tk_cur_ow = 0
+        }
+        bp = sys.slice_ptr(_tk_buf[0..262144])
+        want = TK_CHUNK
+        if g_tk_left < want { want = g_tk_left }
+        nr = sys.read(g_tk_fd_in, bp, want)
+        if nr == -4 { return 1 }
+        if nr < 0 {
+            _tk_close_fds()
+            g_tk_err = -4
+            return 1
+        }
+        if nr == 0 {
+            _tk_close_fds()
+            if kind == TK_MOVE_FB { sys.unlink(sp) }
+            g_tk_files += 1
+            g_tk_done += tki.sz[i]
+            g_tk_pos += 1
+            continue
+        }
+        off = 0
+        loop off < nr {
+            nw = sys.write(g_tk_fd_out, bp + off, nr - off)
+            if nw == -4 { continue }
+            if nw <= 0 {
+                _tk_close_fds()
+                g_tk_err = -5
+                return 1
+            }
+            off += nw
+        }
+        g_tk_bytes += nr
+        g_tk_done += nr
+        g_tk_left -= nr
+        if g_tk_left <= 0 {
+            _tk_close_fds()
+            if kind == TK_MOVE_FB { sys.unlink(sp) }
+            g_tk_files += 1
+            g_tk_pos += 1
+            continue
+        }
+        return 1
+    }
+    return 0
+}
+
+/// Resolves a pending overwrite prompt: 0 overwrite, 1 skip, 2 overwrite all, 3 cancel.
+@no_alloc
+fn task_resolve(res: i64) -> i64 {
+    if g_tk_conflict == 0 { return 0 }
+    g_tk_conflict = 0
+    if res == 0 {
+        g_tk_cur_ow = 1
+        return 1
+    }
+    if res == 1 {
+        g_tk_pos += 1
+        return 1
+    }
+    if res == 2 {
+        g_tk_ow_all = 1
+        g_tk_cur_ow = 1
+        return 1
+    }
+    _tk_close_fds()
+    g_tk_active = 0
+    g_tk_err = -12
+    vfs.v_refresh(g_tk_src_pane)
+    return -1
+}
+
+/// Runs the whole task synchronously (headless self-tests / CLI paths).
+@no_alloc
+fn task_run_all() -> i64 {
+    guard_rounds = 0
+    loop task_step() == 1 {
+        guard_rounds += 1
+        if g_tk_conflict == 1 { task_resolve(0) }
+        if guard_rounds > 2000000 { break }
+    }
+    return g_tk_err
+}
+
+@no_alloc
+fn task_status_msg() -> i64 {
+    return g_tk_files
+}
+
+# --- single rename (F2 / Shift+F6) ---
+
+/// Renames the cursor entry of pane `p` to `name` (in the same directory).
+@no_alloc
+fn task_rename(p: i64, idx: i64, name: i64, nl: i64) -> i64 {
+    if nl <= 0 { return -1 }
+    if arena.rd8(name) == 46 and nl == 1 { return -1 }
+    cur = idx
+    if cur < 0 { cur = vfs.v_pget(p, 1) }
+    sp = _tk_tmp.ptr
+    if vfs.v_child_path_into(p, cur, sp, 500) <= 0 { return -2 }
+    for i in 0..nl {
+        c = arena.rd8(name + i)
+        if c == 47 { return -3 }
+    }
+    dp = _tk_tmp.ptr + 512
+    _tk_copy(vfs.v_path_ptr(p), dp, 500)
+    _tk_join(dp, name, nl, dp, 500)
+    if _tk_slen(sp) == _tk_slen(dp) {
+        same = 1
+        for i in 0..nl {
+            if arena.rd8(sp + _tk_slen(sp) - nl + i) != arena.rd8(dp + _tk_slen(dp) - nl + i) {
+                same = 0
+                break
+            }
+        }
+        if same == 1 { return -4 }
+    }
+    if fs.exists(dp) == 1 { return -5 }
+    rc = sys.rename(sp, dp)
+    if rc != 0 { return -6 }
+    vfs.v_refresh(p)
+    dl2 = _tk_slen(dp)
+    vfs.v_select_by_name_ptr(p, dp + dl2 - nl, nl)
+    vfs.v_load_preview(p)
+    return 0
+}

@@ -1,23 +1,60 @@
 //! Modern 3-column desktop UI shell for StrataComander:
 //! Top bar (project-aware actions) + dual file panels (tabs, breadcrumbs, mini size bars)
 //! + Smart Quick-View Inspector (.core / .json / .ring STR_LOG1 / ELF64 HEX)
-//! + Command Palette overlay (Ctrl+P) + bottom function-key bar.
+//! + Command Palette overlay (Ctrl+P) + bottom function-key bar + modal dialogs
+//! (rename / masks / hotlist / find / compare / multi-rename / archives / confirms)
+//! + live file-operation progress overlay + F1 shortcut cheat sheet.
 
 import std.arena
 import std.atomic
 import std.sys
+import arch
 import editor
 import fb
 import icons
 import img_view
+import mdl
+import nav
 import ops
+import task
 import theme
 import vfs
 
 buf _ui_hex[16]
-buf _ui_hits[12288]
+buf _ui_hits[24576]
 var g_ui_hex_init, g_active_pane, g_show_inspector, g_show_palette, g_view_mode, g_show_console, g_editor_side: i64
 var g_qv_focus, g_qv_vis_rows, g_qv_x0, g_qv_y0, g_qv_x1, g_qv_y1: i64
+var g_show_help, g_req_act, g_req_arg: i64
+
+@no_alloc fn ui_set_active(p: i64) -> i64 {
+    g_active_pane = p
+    g_qv_focus = 0
+    g_cmd_focus = 0
+    return p
+}
+
+@no_alloc fn ui_help_toggle() -> i64 {
+    g_show_help = 1 - g_show_help
+    return g_show_help
+}
+
+@no_alloc fn ui_help_on() -> i64 = g_show_help
+
+@no_alloc
+fn ui_request(a: i64, arg: i64) -> i64 {
+    g_req_act = a
+    g_req_arg = arg
+    return a
+}
+
+@no_alloc fn ui_req_act() -> i64 = g_req_act
+@no_alloc fn ui_req_arg() -> i64 = g_req_arg
+@no_alloc
+fn ui_req_clear() -> i64 {
+    g_req_act = 0
+    g_req_arg = 0
+    return 0
+}
 buf _cmd_buf[512]
 buf _cmd_hist[4096]
 var g_cmd_len, g_cmd_focus, g_cmd_hist_cnt, g_cmd_hist_pos: i64
@@ -439,7 +476,7 @@ fn _hit_clear() {
 
 @no_alloc
 fn _hit_add(x: i64, y: i64, w: i64, h: i64, act: i64, arg: i64) {
-    if g_hit_cnt < 256 {
+    if g_hit_cnt < 512 {
         bp = _hits_ptr() + g_hit_cnt * 48
         atomic.store(bp, x)
         atomic.store(bp + 8, y)
@@ -691,6 +728,72 @@ fn _draw_hex_byte(x: i64, y: i64, b: i64, col: i64, sc: i64) -> i64 {
     return x + 16 * sc
 }
 
+// Real tab strip (Ctrl+T new / Ctrl+W close / Ctrl+Tab next / click to switch).
+@no_alloc
+fn _draw_sort_hdr(x: i64, y: i64, label: []u8, is_cur: i64, desc: i64, act: i64, sc: i64) {
+    col = theme.c_text_dim()
+    if is_cur == 1 { col = theme.c_accent() }
+    tx = fb.fb_draw_str(x, y, label, col, sc)
+    tw = 8 * sc
+    if is_cur == 1 {
+        if desc == 1 {
+            fb.fb_draw_str(tx + 3 * sc, y, "v", col, sc)
+        } else {
+            fb.fb_draw_str(tx + 3 * sc, y, "^", col, sc)
+        }
+        tw = 11 * sc
+    }
+    _hit_add(x - 2 * sc, y - 4 * sc, (label.len * 8 + 14) * sc, 24 * sc, act, 0)
+}
+
+@no_alloc
+fn _draw_tabs(p: i64, x: i64, y: i64, w: i64, tab_h: i64, active: i64, sc: i64) {
+    ntab = nav.tabs_count(p)
+    if ntab < 1 { ntab = 1 }
+    tx = x + 2 * sc
+    ty = y + (tab_h - 16 * sc) / 2
+    for i in 0..ntab {
+        lab_ptr = nav.tabs_label_ptr(p, i)
+        lab_len = nav.tabs_label_len(p, i)
+        if lab_len > 12 { lab_len = 12 }
+        tw = (lab_len + 3) * 8 * sc + 14 * sc
+        if tx + tw > x + w - 96 * sc { break }
+        is_act = 0
+        if i == nav.tabs_active(p) { is_act = 1 }
+        bg = theme.c_tab_inactive()
+        fg = theme.c_text_dim()
+        if is_act == 1 {
+            bg = theme.c_tab_active()
+            fg = theme.c_text()
+        }
+        if _is_hovered(tx, y + 1, tw, tab_h - 2) == 1 { bg = theme.c_cursor() }
+        fb.fb_fill_rect(tx, y + 1, tw, tab_h - 1, bg)
+        if is_act == 1 and active == 1 { fb.fb_fill_rect(tx, y + 1, tw, 2 * sc, theme.c_accent()) }
+        fb.fb_draw_mem(tx + 7 * sc, ty, lab_ptr, lab_len, fg, sc)
+        _hit_add(tx, y + 1, tw, tab_h - 1, 110 + i, i)
+        tx += tw
+        if i + 1 < ntab {
+            fb.fb_vline(tx, y + 4 * sc, tab_h - 8 * sc, theme.c_border())
+        }
+    }
+    # "+" new-tab button
+    pw = 26 * sc
+    pbg = theme.c_key_bg()
+    if _is_hovered(tx + 4 * sc, y + 4 * sc, pw, tab_h - 8 * sc) == 1 { pbg = theme.c_cursor() }
+    fb.fb_box(tx + 4 * sc, y + 4 * sc, pw, tab_h - 8 * sc, pbg, theme.c_border())
+    fb.fb_draw_str(tx + 12 * sc, ty, "+", theme.c_text_dim(), sc)
+    _hit_add(tx + 4 * sc, y + 4 * sc, pw, tab_h - 8 * sc, 118, p)
+    tx += pw + 8 * sc
+    # close button for the active tab
+    if nav.tabs_count(p) > 1 {
+        cbg = theme.c_key_bg()
+        if _is_hovered(tx, y + 4 * sc, 22 * sc, tab_h - 8 * sc) == 1 { cbg = theme.c_cursor() }
+        fb.fb_box(tx, y + 4 * sc, 22 * sc, tab_h - 8 * sc, cbg, theme.c_border())
+        fb.fb_draw_str(tx + 7 * sc, ty, "x", theme.c_text_dim(), sc)
+        _hit_add(tx, y + 4 * sc, 22 * sc, tab_h - 8 * sc, 119, p)
+    }
+}
+
 @no_alloc
 fn _draw_panel(p: i64, x: i64, y: i64, w: i64, h: i64, sc: i64) {
     active = 0
@@ -713,12 +816,7 @@ fn _draw_panel(p: i64, x: i64, y: i64, w: i64, h: i64, sc: i64) {
     foot_h = 24 * sc
 
     fb.fb_fill_rect(x + 1, y + 1, w - 2, tab_h, theme.c_tab_inactive())
-    tab_lbl = "LEFT"
-    if p == 1 { tab_lbl = "RIGHT" }
-    fb.fb_fill_rect(x + 1, y + 1, 130 * sc, tab_h, theme.c_tab_active())
-    if active == 1 { fb.fb_fill_rect(x + 1, y + 1, 130 * sc, 2 * sc, theme.c_accent()) }
-    fb.fb_draw_str(x + pad, y + (tab_h - 16 * sc) / 2, tab_lbl, theme.c_text(), sc)
-    fb.fb_draw_str(x + 144 * sc, y + (tab_h - 16 * sc) / 2, "+ Tab", theme.c_text_muted(), sc)
+    _draw_tabs(p, x, y, w, tab_h, active, sc)
     if vfs.v_pget(p, 6) == 1 {
         px_s = x + w - 92 * sc
         fb.fb_box(px_s, y + 4 * sc, 82 * sc, tab_h - 8 * sc, theme.c_accent_bg(), theme.c_border_active())
@@ -753,11 +851,20 @@ fn _draw_panel(p: i64, x: i64, y: i64, w: i64, h: i64, sc: i64) {
     hy = cy + crumb_h + 1
     fb.fb_fill_rect(x + 1, hy, w - 2, hdr_h, theme.c_topbar())
     ty = hy + (hdr_h - 16 * sc) / 2
-    fb.fb_draw_str(x + pad + 26 * sc, ty, "NAME ^", theme.c_text_dim(), sc)
     size_col_x = x + w - 160 * sc
     kind_col_x = x + w - 62 * sc
-    fb.fb_draw_str(size_col_x, ty, "SIZE", theme.c_text_dim(), sc)
-    fb.fb_draw_str(kind_col_x, ty, "KIND", theme.c_text_dim(), sc)
+    smode = vfs.v_sort_mode(p)
+    sdesc = vfs.v_sort_desc(p)
+    c_name = 0
+    c_size = 0
+    c_kind = 0
+    if smode == 0 { c_name = 1 }
+    if smode == 1 { c_size = 1 }
+    if smode == 3 { c_kind = 1 }
+    _draw_sort_hdr(x + pad + 22 * sc, ty, "NAME", c_name, sdesc, 120, sc)
+    _draw_sort_hdr(size_col_x, ty, "SIZE", c_size, sdesc, 121, sc)
+    _draw_sort_hdr(kind_col_x, ty, "KIND", c_kind, sdesc, 122, sc)
+    _hit_add(x + pad + 22 * sc, hy, size_col_x - (x + pad + 22 * sc) - 4 * sc, hdr_h, 123, p)
     fb.fb_hline(x + 1, hy + hdr_h, w - 2, theme.c_border())
 
     ly = hy + hdr_h + 1
@@ -841,11 +948,21 @@ fn _draw_panel(p: i64, x: i64, y: i64, w: i64, h: i64, sc: i64) {
     fx = fb.fb_draw_i64(fx, fty, vfs.v_pget(p, 8), theme.c_text(), sc)
     fx = fb.fb_draw_str(fx, fty, " files  ", theme.c_text_dim(), sc)
     _draw_size_human(fx, fty, vfs.v_pget(p, 4), theme.c_text_dim(), sc)
+    if vfs.v_hide_dot(p) == 1 {
+        fb.fb_draw_str(x + w - 250 * sc, fty, "[.]", theme.c_text_muted(), sc)
+    }
+    if vfs.v_filter_len(p) > 0 {
+        fbx = fb.fb_draw_str(x + w - 214 * sc, fty, "filter: ", theme.c_warn(), sc)
+        fl = vfs.v_filter_len(p)
+        if fl > 10 { fl = 10 }
+        fb.fb_draw_mem(fbx, fty, vfs.v_filter_ptr(), fl, theme.c_warn(), sc)
+    }
     scnt = vfs.v_pget(p, 5)
     if scnt > 0 {
         sx = x + w - 120 * sc
         sx = fb.fb_draw_i64(sx, fty, scnt, theme.c_warn(), sc)
         fb.fb_draw_str(sx, fty, " marked", theme.c_warn(), sc)
+        _draw_size_human(x + w - 250 * sc, fty, vfs.v_pget(p, 5) * 0 + vfs.v_sel_sz(p), theme.c_text_dim(), sc)
     }
     fb.fb_clip_reset()
 }
@@ -1544,6 +1661,214 @@ fn _draw_cmd_bar(x: i64, y: i64, w: i64, h: i64, sc: i64) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Modal dialogs (prompt / pick-list / confirm), task progress and the F1 cheat sheet
+// ---------------------------------------------------------------------------
+
+@no_alloc
+fn _draw_modal(fw: i64, fh: i64, sc: i64) {
+    kind = mdl.md_kind()
+    if kind == 0 { return }
+    pad = 16 * sc
+    rows = 14
+    if mdl.md_cnt() < rows { rows = mdl.md_cnt() }
+    if rows < 1 { rows = 1 }
+    pw = 860 * sc
+    ph = 96 * sc
+    if kind == 1 { ph = 156 * sc }
+    if kind == 2 or kind == 3 { ph = (96 + rows * 22) * sc }
+    if pw > fw - 40 * sc { pw = fw - 40 * sc }
+    if ph > fh - 60 * sc { ph = fh - 60 * sc }
+    px = (fw - pw) / 2
+    py = fh / 6
+    fb.fb_fill_rect(px - 8 * sc, py - 8 * sc, pw + 16 * sc, ph + 16 * sc, theme.c_overlay())
+    fb.fb_box(px, py, pw, ph, theme.c_palette(), theme.c_border_active())
+    # title bar
+    fb.fb_fill_rect(px + 1, py + 1, pw - 2, 38 * sc, theme.c_panel_active())
+    fb.fb_draw_mem(px + pad, py + 11 * sc, mdl.md_title_ptr(), mdl.md_title_len(), theme.c_accent(), sc)
+    hl = mdl.md_hint_len()
+    if hl > 0 and hl < 60 {
+        hx = px + pw - pad - hl * 8 * sc
+        if hx > px + pad + 200 * sc {
+            fb.fb_draw_mem(hx, py + 11 * sc, mdl.md_hint_ptr(), hl, theme.c_text_muted(), sc)
+        }
+    }
+    fb.fb_hline(px + 1, py + 38 * sc, pw - 2, theme.c_border())
+    if kind == 1 {
+        ibx = px + pad
+        iby = py + 54 * sc
+        ibw = pw - pad * 2
+        ibh = 38 * sc
+        fb.fb_box(ibx, iby, ibw, ibh, theme.c_bg(), theme.c_border_active())
+        n = mdl.md_len()
+        max_ch = (ibw - 24 * sc) / (8 * sc)
+        start = 0
+        if n > max_ch and max_ch > 0 { start = n - max_ch }
+        tx = fb.fb_draw_mem(ibx + 10 * sc, iby + 11 * sc, mdl.md_ptr() + start, n - start, theme.c_text(), sc)
+        fb.fb_fill_rect(tx + 2 * sc, iby + 9 * sc, 2 * sc, 20 * sc, theme.c_accent())
+        fb.fb_draw_mem(px + pad, py + ph - 36 * sc, mdl.md_hint_ptr(), mdl.md_hint_len(), theme.c_text_dim(), sc)
+        _draw_pill_hit(px + pw - 190 * sc, py + ph - 42 * sc, 30 * sc, "Enter OK", theme.c_accent_bg(), theme.c_ok(), theme.c_border_active(), sc, 150, 0)
+        _draw_pill_hit(px + pw - 100 * sc, py + ph - 42 * sc, 30 * sc, "Esc", theme.c_key_bg(), theme.c_text_dim(), theme.c_border(), sc, 151, 0)
+        return
+    }
+    # list / confirm body
+    cnt = mdl.md_cnt()
+    sel = mdl.md_sel()
+    lh = 22 * sc
+    ly = py + 48 * sc
+    # keep the selection inside the visible window
+    scr = 0
+    if sel >= rows { scr = sel - rows + 1 }
+    for i in 0..rows {
+        idx = scr + i
+        if idx >= cnt { break }
+        ry = ly + i * lh
+        bg = theme.c_palette()
+        if idx == sel { bg = theme.c_cursor() }
+        fb.fb_fill_rect(px + 8 * sc, ry, pw - 16 * sc, lh, bg)
+        if idx == sel { fb.fb_fill_rect(px + 8 * sc, ry, 3 * sc, lh, theme.c_accent()) }
+        fb.fb_clip_set(px + 14 * sc, ry, pw - 30 * sc, lh)
+        fb.fb_draw_mem(px + 16 * sc, ry + 3 * sc, mdl.md_item_ptr(idx), mdl.md_item_len(idx), theme.c_text(), sc)
+        fb.fb_clip_reset()
+        _hit_add(px + 8 * sc, ry, pw - 16 * sc, lh, 130 + i, idx)
+    }
+    fy = py + ph - 30 * sc
+    if kind == 3 {
+        sub = mdl.md_sub()
+        if sub == 41 {
+            _draw_pill_hit(px + pad, fy - 2 * sc, 26 * sc, "O Overwrite", theme.c_key_bg(), theme.c_warn(), theme.c_border(), sc, 152, 0)
+            _draw_pill_hit(px + pad + 116 * sc, fy - 2 * sc, 26 * sc, "S Skip", theme.c_key_bg(), theme.c_text(), theme.c_border(), sc, 153, 0)
+            _draw_pill_hit(px + pad + 212 * sc, fy - 2 * sc, 26 * sc, "A All", theme.c_key_bg(), theme.c_ok(), theme.c_border(), sc, 154, 0)
+            _draw_pill_hit(px + pad + 300 * sc, fy - 2 * sc, 26 * sc, "Esc Cancel", theme.c_key_bg(), theme.c_err(), theme.c_border(), sc, 151, 0)
+        } else {
+            _draw_pill_hit(px + pad, fy - 2 * sc, 26 * sc, "Y Delete", theme.c_key_bg(), theme.c_err(), theme.c_border(), sc, 155, 0)
+            _draw_pill_hit(px + pad + 116 * sc, fy - 2 * sc, 26 * sc, "N Cancel", theme.c_key_bg(), theme.c_text_dim(), theme.c_border(), sc, 151, 0)
+        }
+        return
+    }
+    fb.fb_draw_mem(px + pad, fy, mdl.md_hint_ptr(), mdl.md_hint_len(), theme.c_text_dim(), sc)
+    if cnt > 0 {
+        nx = px + pw - 210 * sc
+        nx = fb.fb_draw_i64(nx, fy, cnt, theme.c_text(), sc)
+        fb.fb_draw_str(nx, fy, " entries  Up/Down PgUp/PgDn Enter", theme.c_text_dim(), sc)
+    }
+    _draw_pill_hit(px + pw - 96 * sc, fy - 2 * sc, 26 * sc, "Esc", theme.c_key_bg(), theme.c_text_dim(), theme.c_border(), sc, 151, 0)
+}
+
+@no_alloc
+fn _draw_progress(fw: i64, fh: i64, sc: i64) {
+    if task.task_active() == 0 { return }
+    pw = 760 * sc
+    if pw > fw - 40 * sc { pw = fw - 40 * sc }
+    ph = 72 * sc
+    px = (fw - pw) / 2
+    py = fh - 128 * sc
+    fb.fb_fill_rect(px - 6 * sc, py - 6 * sc, pw + 12 * sc, ph + 12 * sc, theme.c_overlay())
+    fb.fb_box(px, py, pw, ph, theme.c_palette(), theme.c_accent())
+    op = task.task_op()
+    lbl = "COPY"
+    col = theme.c_accent()
+    if op == 2 { lbl = "MOVE" }
+    if op == 3 { lbl = "DELETE" }
+    if op == 3 { col = theme.c_err() }
+    tx = fb.fb_draw_str(px + 14 * sc, py + 9 * sc, lbl, col, sc)
+    tx = fb.fb_draw_str(tx + 10 * sc, py + 9 * sc, "step ", theme.c_text_dim(), sc)
+    tx = fb.fb_draw_i64(tx, py + 9 * sc, task.task_pos() + 1, theme.c_text(), sc)
+    tx = fb.fb_draw_str(tx, py + 9 * sc, "/", theme.c_text_dim(), sc)
+    tx = fb.fb_draw_i64(tx, py + 9 * sc, task.task_cnt(), theme.c_text(), sc)
+    _draw_size_human(px + pw - 170 * sc, py + 9 * sc, task.task_done_bytes(), theme.c_text_dim(), sc)
+    fb.fb_draw_mem(px + 14 * sc, py + 32 * sc, task.task_label_ptr(), task.task_label_len(), theme.c_text(), sc)
+    # progress bar
+    bx = px + 14 * sc
+    by = py + 52 * sc
+    bw = pw - 28 * sc
+    bh = 8 * sc
+    fb.fb_fill_rect(bx, by, bw, bh, theme.c_header())
+    tot = task.task_total_bytes()
+    done = task.task_done_bytes()
+    if tot <= 0 { tot = task.task_cnt() }
+    if tot <= 0 { tot = 1 }
+    if tot == task.task_cnt() { done = task.task_pos() }
+    fw2 = (done * bw) / tot
+    if fw2 > bw { fw2 = bw }
+    fb.fb_fill_rect(bx, by, fw2, bh, col)
+    pct = (done * 100) / tot
+    fb.fb_draw_i64(px + pw - 60 * sc, py + 32 * sc, pct, theme.c_text(), sc)
+    fb.fb_draw_str(px + pw - 46 * sc, py + 32 * sc, "%", theme.c_text_dim(), sc)
+}
+
+@no_alloc
+fn _help_line(px: i64, py: i64, key: []u8, desc: []u8, sc: i64) {
+    fb.fb_draw_str(px, py, key, theme.c_accent(), sc)
+    fb.fb_draw_str(px + 108 * sc, py, desc, theme.c_text(), sc)
+}
+
+@no_alloc
+fn _draw_help(fw: i64, fh: i64, sc: i64) {
+    pw = 1120 * sc
+    ph = 640 * sc
+    if pw > fw - 30 * sc { pw = fw - 30 * sc }
+    if ph > fh - 40 * sc { ph = fh - 40 * sc }
+    px = (fw - pw) / 2
+    py = (fh - ph) / 2
+    fb.fb_fill_rect(px - 8 * sc, py - 8 * sc, pw + 16 * sc, ph + 16 * sc, theme.c_overlay())
+    fb.fb_box(px, py, pw, ph, theme.c_palette(), theme.c_border_active())
+    _hit_add(px, py, pw, ph, 160, 0)
+    fb.fb_fill_rect(px + 1, py + 1, pw - 2, 36 * sc, theme.c_panel_active())
+    fb.fb_draw_str(px + 16 * sc, py + 10 * sc, "STRATACOMANDER  --  KEYBOARD REFERENCE (F1 to close)", theme.c_accent(), sc)
+    fb.fb_hline(px + 1, py + 37 * sc, pw - 2, theme.c_border())
+    col_w = pw / 3
+    x1 = px + 16 * sc
+    x2 = px + col_w + 8 * sc
+    x3 = px + col_w * 2 + 8 * sc
+    y1 = py + 48 * sc
+    lh = 22 * sc
+    # column 1 — files, panels, tabs
+    _help_line(x1, y1, "F2 / Shift+F6", "Rename entry (inline)", sc)
+    _help_line(x1, y1 + lh, "F3 / Alt+F3", "Quick view / image preview", sc)
+    _help_line(x1, y1 + lh * 2, "F4 / Alt+F4", "Editor fullscreen / side pane", sc)
+    _help_line(x1, y1 + lh * 3, "F5 / F6", "Copy / move (planned, progress)", sc)
+    _help_line(x1, y1 + lh * 4, "F7 / F8", "Create directory / delete", sc)
+    _help_line(x1, y1 + lh * 5, "F9 / Alt+F2", "Contextual user menu", sc)
+    _help_line(x1, y1 + lh * 6, "Ctrl+T / Ctrl+W", "New tab / close tab", sc)
+    _help_line(x1, y1 + lh * 7, "Ctrl+Tab / +Tab", "Next tab / click a tab", sc)
+    _help_line(x1, y1 + lh * 8, "Ctrl+U", "Swap panels", sc)
+    _help_line(x1, y1 + lh * 9, "Ctrl+Left/Right", "Sync opposite panel", sc)
+    _help_line(x1, y1 + lh * 10, "Alt+Left/Right", "Directory history back/forward", sc)
+    _help_line(x1, y1 + lh * 11, "Ctrl+H", "Toggle dot-files", sc)
+    _help_line(x1, y1 + lh * 12, "Ctrl+R", "Re-read panel", sc)
+    _help_line(x1, y1 + lh * 13, "Ctrl+G", "Go to path (was F2)", sc)
+    # column 2 — selection, search, sort
+    _help_line(x2, y1, "Space / Insert", "Toggle selection", sc)
+    _help_line(x2, y1 + lh, "Num+ / Num- / Num*", "Mask select / unselect / invert", sc)
+    _help_line(x2, y1 + lh * 2, "Ctrl+S", "Quick filter (Esc clears)", sc)
+    _help_line(x2, y1 + lh * 3, "Alt+F7", "Find files (+'c:' content grep)", sc)
+    _help_line(x2, y1 + lh * 4, "Shift+F2", "Compare dirs / diff two files", sc)
+    _help_line(x2, y1 + lh * 5, "Ctrl+M", "Multi-Rename with preview", sc)
+    _help_line(x2, y1 + lh * 6, "Ctrl+F3..F6", "Sort by name/ext/size/date", sc)
+    _help_line(x2, y1 + lh * 7, "Ctrl+F7", "Reset sorting", sc)
+    _help_line(x2, y1 + lh * 8, "click header", "Sort by that column (toggle)", sc)
+    _help_line(x2, y1 + lh * 9, "Ctrl+D / Ctrl+\\", "Hotlist / add current dir", sc)
+    _help_line(x2, y1 + lh * 10, "Alt+F5 / Alt+F9", "Create .zip / extract archive", sc)
+    _help_line(x2, y1 + lh * 11, "Enter on .zip", "Browse archive contents", sc)
+    _help_line(x2, y1 + lh * 12, "Tab", "Switch active panel", sc)
+    _help_line(x2, y1 + lh * 13, "Ctrl+P", "Command palette", sc)
+    # column 3 — command line, misc
+    _help_line(x3, y1, "Alt+Enter", "Insert name into command line", sc)
+    _help_line(x3, y1 + lh, "Ctrl+Enter", "Insert full path", sc)
+    _help_line(x3, y1 + lh * 2, "Ctrl+Shift+C/V", "Copy paths / paste", sc)
+    _help_line(x3, y1 + lh * 3, "Ctrl+O / Ctrl+X", "Console drawer", sc)
+    _help_line(x3, y1 + lh * 4, "Alt+T", "External tools", sc)
+    _help_line(x3, y1 + lh * 5, "Ctrl+Q", "Quick-view toggle", sc)
+    _help_line(x3, y1 + lh * 6, "Enter", "Run command / open entry", sc)
+    _help_line(x3, y1 + lh * 7, "Backspace", "Parent directory", sc)
+    _help_line(x3, y1 + lh * 8, "PgUp / PgDn", "Page panel", sc)
+    _help_line(x3, y1 + lh * 9, "F1", "This help", sc)
+    _help_line(x3, y1 + lh * 10, "F10", "Quit StrataComander", sc)
+    fb.fb_draw_str(px + 16 * sc, py + ph - 30 * sc, "keymap profile: strcomander.toml [keys] keymap = hybrid | mc | tc", theme.c_text_dim(), sc)
+    fb.fb_draw_str(px + pw - 130 * sc, py + ph - 30 * sc, "F1 / Esc close", theme.c_text_muted(), sc)
+}
+
 @no_alloc
 fn render_frame() -> i64 {
     _hit_clear()
@@ -1681,6 +2006,7 @@ fn render_frame() -> i64 {
         if fi == 6 { kl = "Tab Pane" }
         bx += _draw_pill_hit(bx, by + 5 * sc, bot_h - 10 * sc, kl, theme.c_key_bg(), theme.c_text_dim(), theme.c_border(), sc, 10 + fi, fi) + 6 * sc
     }
+    bx += _draw_pill_hit(bx, by + 5 * sc, bot_h - 10 * sc, "F1 Help", theme.c_key_bg(), theme.c_accent(), theme.c_border(), sc, 161, 0) + 6 * sc
     fb.fb_draw_str(fw - 188 * sc, by + 9 * sc, "zero-libc | zero-heap", theme.c_text_muted(), sc)
 
     if g_show_palette == 1 {
@@ -1692,6 +2018,13 @@ fn render_frame() -> i64 {
     if g_view_mode == 3 {
         _draw_goto_overlay(fw, fh, sc)
     }
+    if g_show_help == 1 {
+        _draw_help(fw, fh, sc)
+    }
+    _draw_progress(fw, fh, sc)
+    _draw_modal(fw, fh, sc)
+    nav.tabs_sync(0)
+    nav.tabs_sync(1)
     return 0
 }
 
@@ -1749,6 +2082,76 @@ fn ui_handle_click(mx: i64, my: i64, now_ms: i64) -> i64 {
             break
         }
         i -= 1
+    }
+    # Modal dialogs swallow every click: pick a list row, press a button, or ignore.
+    if mdl.md_active() != 0 {
+        if found_act >= 130 and found_act <= 149 {
+            mdl.md_set_sel(found_arg)
+            ui_request(141, 0)
+            return 1
+        }
+        if found_act == 150 or found_act == 155 {
+            ui_request(142, 0)
+            return 1
+        }
+        if found_act == 151 {
+            ui_request(143, 0)
+            return 1
+        }
+        if found_act == 152 {
+            ui_request(144, 0)
+            return 1
+        }
+        if found_act == 153 {
+            ui_request(145, 0)
+            return 1
+        }
+        if found_act == 154 {
+            ui_request(146, 0)
+            return 1
+        }
+        return 0
+    }
+    if g_show_help == 1 {
+        g_show_help = 0
+        return 1
+    }
+    # Tab strip / column headers: forwarded to the action layer.
+    if found_act >= 110 and found_act <= 117 {
+        ui_request(5, found_arg)
+        return 1
+    }
+    if found_act == 118 {
+        ui_request(1, 0)
+        return 1
+    }
+    if found_act == 119 {
+        ui_request(2, 0)
+        return 1
+    }
+    if found_act == 120 {
+        ui_request(30, 0)
+        return 1
+    }
+    if found_act == 121 {
+        ui_request(31, 0)
+        return 1
+    }
+    if found_act == 122 {
+        ui_request(32, 0)
+        return 1
+    }
+    if found_act == 123 {
+        ui_request(30, 0)
+        return 1
+    }
+    if found_act == 160 {
+        g_show_help = 0
+        return 1
+    }
+    if found_act == 161 {
+        g_show_help = 1
+        return 1
     }
     # Clicking outside an open modal dismisses it cleanly
     if g_view_mode == 3 {

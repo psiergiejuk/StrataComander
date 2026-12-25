@@ -1,0 +1,70 @@
+//! In-app clipboard for paths / file names (Ctrl+Shift+C / Ctrl+Shift+V).
+//! Text is stored as a NUL-terminated cstring in static storage and pasted into the
+//! MC-style command line or the built-in editor.  Cross-application clipboard sharing
+//! would additionally need `wl_data_device` serial/source plumbing (see docs/MANUAL.md).
+
+import std.arena
+import std.sys
+
+buf _cl_buf[8192]
+var g_cl_len
+
+@no_alloc fn clip_ptr() -> i64 = _cl_buf.ptr
+@no_alloc fn clip_len() -> i64 = g_cl_len
+@no_alloc fn clip_has() -> i64 {
+    if g_cl_len > 0 { return 1 }
+    return 0
+}
+
+@no_alloc
+fn clip_clear() -> i64 {
+    g_cl_len = 0
+    arena.wr8(_cl_buf.ptr, 0)
+    return 0
+}
+
+@no_alloc
+fn clip_push(ptr: i64, n: i64) -> i64 {
+    bp = _cl_buf.ptr
+    m = n
+    if g_cl_len + m > 8000 { m = 8000 - g_cl_len }
+    if m < 0 { m = 0 }
+    for i in 0..m { arena.wr8(bp + g_cl_len + i, arena.rd8(ptr + i)) }
+    g_cl_len += m
+    arena.wr8(bp + g_cl_len, 0)
+    return g_cl_len
+}
+
+@no_alloc
+fn clip_push_ch(ch: i64) -> i64 {
+    if g_cl_len >= 8000 { return 0 }
+    bp = _cl_buf.ptr
+    arena.wr8(bp + g_cl_len, ch)
+    g_cl_len += 1
+    arena.wr8(bp + g_cl_len, 0)
+    return g_cl_len
+}
+
+/// Appends a shell-quoted path: paths containing spaces/quotes get single quotes.
+@no_alloc
+fn clip_push_quoted(ptr: i64, n: i64) -> i64 {
+    need_q = 0
+    for i in 0..n {
+        c = arena.rd8(ptr + i)
+        if c == 32 or c == 39 or c == 34 or c == 92 or c == 36 or c == 96 or c == 38 or c == 40 or c == 41 or c == 59 or c == 124 or c == 42 or c == 63 or c == 60 or c == 62 { need_q = 1 }
+    }
+    if need_q == 1 { clip_push_ch(39) }
+    for i in 0..n {
+        c = arena.rd8(ptr + i)
+        if need_q == 1 and c == 39 {
+            clip_push_ch(39)
+            clip_push_ch(92)
+            clip_push_ch(39)
+            clip_push_ch(39)
+        } else {
+            clip_push_ch(c)
+        }
+    }
+    if need_q == 1 { clip_push_ch(39) }
+    return g_cl_len
+}

@@ -1,0 +1,356 @@
+//! Multi-Rename Tool (Ctrl+M) — pattern based batch renaming with a live preview.
+//!
+//! Tokens inside the pattern: `[N]` running counter, `[C]` base name without the
+//! extension, `[F]` full original name, `[E]` extension, `[Y]` 4-digit year,
+//! `[M]` 2-digit month, `[D]` 2-digit day, `[T]` HHMM from the file mtime, `[L]`
+//! lower-cased original name, `[U]` upper-cased original name.  Everything else is
+//! copied literally.  Applying renames one entry at a time and reports failures.
+
+import std.arena
+import std.fmt
+import std.sys
+import vfs
+
+const MR_MAX = 256
+
+buf _mr_names[32768]
+buf _mr_prev[131072]
+buf _mr_new[512]
+buf _mr_old[1024]
+buf _mr_path[1024]
+buf _mr_date[32]
+
+table mrr[256] {
+    idx: i64
+    off: i64
+    nlen: i64
+    olen: i64
+}
+
+var g_mr_cnt, g_mr_err, g_mr_ok, g_mr_noff, g_mr_pcnt
+
+@no_alloc
+fn _mr_slen(p: i64) -> i64 {
+    i = 0
+    loop i < 500 and arena.rd8(p + i) != 0 { i += 1 }
+    return i
+}
+
+@no_alloc
+fn _mr_prev_ptr(i: i64) -> i64 {
+    sl = _mr_prev[0..131072]
+    return sys.slice_ptr(sl) + i * 512
+}
+
+@no_alloc fn mren_count() -> i64 = g_mr_cnt
+@no_alloc fn mren_item_ptr(i: i64) -> i64 = _mr_prev_ptr(i)
+@no_alloc fn mren_item_len(i: i64) -> i64 = mrr.olen[i]
+@no_alloc fn mren_ok() -> i64 = g_mr_ok
+@no_alloc fn mren_err() -> i64 = g_mr_err
+
+# --- calendar helpers (days since the epoch -> civil date) ---
+
+@no_alloc
+fn _mr_date_parts(t: i64) -> i64 {
+    days = t / 86400
+    rem = t - days * 86400
+    hh = rem / 3600
+    mi = (rem - hh * 3600) / 60
+    z = days + 719468
+    era = z / 146097
+    doe = z - era * 146097
+    yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    y = yoe + era * 400
+    doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    mp = (5 * doy + 2) / 153
+    d = doy - (153 * mp + 2) / 5 + 1
+    m = mp + 3
+    if mp >= 10 { m = mp - 9 }
+    if m <= 2 { y += 1 }
+    dp = _mr_date.ptr
+    arena.wr8(dp, (y / 1000) % 10 + 48)
+    arena.wr8(dp + 1, (y / 100) % 10 + 48)
+    arena.wr8(dp + 2, (y / 10) % 10 + 48)
+    arena.wr8(dp + 3, y % 10 + 48)
+    arena.wr8(dp + 4, (m / 10) % 10 + 48)
+    arena.wr8(dp + 5, m % 10 + 48)
+    arena.wr8(dp + 6, (d / 10) % 10 + 48)
+    arena.wr8(dp + 7, d % 10 + 48)
+    arena.wr8(dp + 8, (hh / 10) % 10 + 48)
+    arena.wr8(dp + 9, hh % 10 + 48)
+    arena.wr8(dp + 10, (mi / 10) % 10 + 48)
+    arena.wr8(dp + 11, mi % 10 + 48)
+    arena.wr8(dp + 12, 0)
+    return y
+}
+
+@no_alloc
+fn _mr_emit(dst: i64, pos: i64, src: i64, n: i64, upper: i64, lower: i64) -> i64 {
+    p = pos
+    for i in 0..n {
+        c = arena.rd8(src + i)
+        if upper == 1 and c >= 97 and c <= 122 { c -= 32 }
+        if lower == 1 and c >= 65 and c <= 90 { c += 32 }
+        if p < 470 {
+            arena.wr8(dst + p, c)
+            p += 1
+        }
+    }
+    return p
+}
+
+@no_alloc
+fn _mr_digits(dst: i64, pos: i64, v: i64) -> i64 {
+    p = pos
+    if v >= 100 {
+        if p < 470 {
+            arena.wr8(dst + p, (v / 100) % 10 + 48)
+            p += 1
+        }
+    }
+    if v >= 10 {
+        if p < 470 {
+            arena.wr8(dst + p, (v / 10) % 10 + 48)
+            p += 1
+        }
+    }
+    if p < 470 {
+        arena.wr8(dst + p, v % 10 + 48)
+        p += 1
+    }
+    return p
+}
+
+/// Renders `pattern` for one entry: `name` = original name, `ctr` = running counter.
+@no_alloc
+fn _mr_render(dst: i64, pat: i64, pl: i64, name: i64, nl: i64, mtime: i64, ctr: i64) -> i64 {
+    dot = nl
+    for i in 0..nl {
+        if arena.rd8(name + i) == 46 { dot = i }
+    }
+    base_len = dot
+    ext_len = 0
+    if dot < nl { ext_len = nl - dot - 1 }
+    _mr_date_parts(mtime)
+    dp = _mr_date.ptr
+    pos = 0
+    i = 0
+    loop i < pl {
+        c = arena.rd8(pat + i)
+        if c == 91 and i + 2 < pl and arena.rd8(pat + i + 2) == 93 {
+            tk = arena.rd8(pat + i + 1)
+            if tk == 78 {
+                pos = _mr_digits(dst, pos, ctr)
+                i += 3
+                continue
+            }
+            if tk == 67 {
+                pos = _mr_emit(dst, pos, name, base_len, 0, 0)
+                i += 3
+                continue
+            }
+            if tk == 70 {
+                pos = _mr_emit(dst, pos, name, nl, 0, 0)
+                i += 3
+                continue
+            }
+            if tk == 69 {
+                if ext_len > 0 { pos = _mr_emit(dst, pos, name + dot + 1, ext_len, 0, 0) }
+                i += 3
+                continue
+            }
+            if tk == 89 {
+                for k in 0..4 {
+                    if pos < 470 {
+                        arena.wr8(dst + pos, arena.rd8(dp + k))
+                        pos += 1
+                    }
+                }
+                i += 3
+                continue
+            }
+            if tk == 77 {
+                for k in 4..6 {
+                    if pos < 470 {
+                        arena.wr8(dst + pos, arena.rd8(dp + k))
+                        pos += 1
+                    }
+                }
+                i += 3
+                continue
+            }
+            if tk == 68 {
+                for k in 6..8 {
+                    if pos < 470 {
+                        arena.wr8(dst + pos, arena.rd8(dp + k))
+                        pos += 1
+                    }
+                }
+                i += 3
+                continue
+            }
+            if tk == 84 {
+                arena.wr8(dst + pos, arena.rd8(dp + 8))
+                arena.wr8(dst + pos + 1, arena.rd8(dp + 9))
+                arena.wr8(dst + pos + 2, arena.rd8(dp + 10))
+                arena.wr8(dst + pos + 3, arena.rd8(dp + 11))
+                pos += 4
+                i += 3
+                continue
+            }
+            if tk == 76 {
+                pos = _mr_emit(dst, pos, name, base_len, 0, 1)
+                i += 3
+                continue
+            }
+            if tk == 85 {
+                pos = _mr_emit(dst, pos, name, base_len, 1, 0)
+                i += 3
+                continue
+            }
+        }
+        if pos < 470 {
+            arena.wr8(dst + pos, c)
+            pos += 1
+        }
+        i += 1
+    }
+    arena.wr8(dst + pos, 0)
+    return pos
+}
+
+# --- preview / apply ---
+
+@no_alloc
+fn _mr_name_store(src: i64, n: i64) -> i64 {
+    base = sys.slice_ptr(_mr_names[0..32768])
+    off = g_mr_noff
+    for i in 0..n {
+        if off + i < 32000 { arena.wr8(base + off + i, arena.rd8(src + i)) }
+    }
+    arena.wr8(base + off + n, 0)
+    g_mr_noff = off + n + 1
+    return off
+}
+
+@no_alloc
+fn _mr_name_ptr(off: i64) -> i64 {
+    return sys.slice_ptr(_mr_names[0..32768]) + off
+}
+
+/// Builds the rename preview.  Returns the number of entries that would change.
+@no_alloc
+fn mren_prepare(p: i64, pat: i64, pl: i64) -> i64 {
+    g_mr_cnt = 0
+    g_mr_err = 0
+    g_mr_ok = 0
+    g_mr_noff = 0
+    g_mr_pcnt = 0
+    if pl <= 0 { return -1 }
+    sel = vfs.v_sel_cnt(p)
+    total = vfs.v_pget(p, 0)
+    ctr = 0
+    for i in 0..total {
+        use = 0
+        if sel > 0 {
+            if vfs.v_eget(p, i, 3) == 1 { use = 1 }
+        } else {
+            use = 1
+        }
+        if use == 0 { continue }
+        if vfs.v_eget(p, i, 0) == 2 {
+            np = vfs.v_name_ptr(p, i)
+            if arena.rd8(np) == 46 and arena.rd8(np + 1) == 46 { continue }
+        }
+        ctr += 1
+        np = vfs.v_name_ptr(p, i)
+        nl = vfs.v_eget(p, i, 0)
+        nb = _mr_render(_mr_new.ptr, pat, pl, np, nl, 0, ctr)
+        # the entry mtime is not exposed by vfs; re-stat for date tokens
+        fp = _mr_old.ptr
+        vfs.v_child_path_into(p, i, fp, 1000)
+        mt = 0
+        if sys.lstat(fp, _mr_path.ptr) == 0 {
+            mt = arena.rd8(_mr_path.ptr + 88) | (arena.rd8(_mr_path.ptr + 89) << 8) | (arena.rd8(_mr_path.ptr + 90) << 16) | (arena.rd8(_mr_path.ptr + 91) << 24) | (arena.rd8(_mr_path.ptr + 92) << 32)
+            nb = _mr_render(_mr_new.ptr, pat, pl, np, nl, mt, ctr)
+        }
+        nptr = _mr_new.ptr
+        if nb <= 0 { continue }
+        same = 0
+        if nb == nl {
+            same = 1
+            for k in 0..nl {
+                if arena.rd8(nptr + k) != arena.rd8(np + k) {
+                    same = 0
+                    break
+                }
+            }
+        }
+        if same == 1 { continue }
+        if g_mr_cnt >= MR_MAX { break }
+        # preview row: "old -> new"
+        row = _mr_prev_ptr(g_mr_cnt)
+        m = 0
+        for k in 0..nl {
+            if m < 200 {
+                arena.wr8(row + m, arena.rd8(np + k))
+                m += 1
+            }
+        }
+        arena.wr8(row + m, 32)
+        arena.wr8(row + m + 1, 45)
+        arena.wr8(row + m + 2, 62)
+        arena.wr8(row + m + 3, 32)
+        m += 4
+        for k in 0..nb {
+            if m < 500 {
+                arena.wr8(row + m, arena.rd8(nptr + k))
+                m += 1
+            }
+        }
+        arena.wr8(row + m, 0)
+        mrr.idx[g_mr_cnt] = i
+        mrr.olen[g_mr_cnt] = m
+        mrr.off[g_mr_cnt] = _mr_name_store(nptr, nb)
+        mrr.nlen[g_mr_cnt] = nb
+        g_mr_cnt += 1
+    }
+    return g_mr_cnt
+}
+
+@no_alloc
+fn mren_apply(p: i64) -> i64 {
+    g_mr_ok = 0
+    g_mr_err = 0
+    for i in 0..g_mr_cnt {
+        idx = mrr.idx[i]
+        sp = _mr_old.ptr
+        if vfs.v_child_path_into(p, idx, sp, 500) <= 0 {
+            g_mr_err += 1
+            continue
+        }
+        dp = _mr_path.ptr
+        dl = vfs.v_copy_path(p, dp, 500)
+        pos = dl
+        if pos > 0 and arena.rd8(dp + pos - 1) != 47 {
+            arena.wr8(dp + pos, 47)
+            pos += 1
+        }
+        np = _mr_name_ptr(mrr.off[i])
+        for k in 0..mrr.nlen[i] {
+            if pos < 1000 {
+                arena.wr8(dp + pos, arena.rd8(np + k))
+                pos += 1
+            }
+        }
+        arena.wr8(dp + pos, 0)
+        if sys.rename(sp, dp) == 0 {
+            g_mr_ok += 1
+        } else {
+            g_mr_err += 1
+        }
+    }
+    vfs.v_refresh(p)
+    vfs.v_load_preview(p)
+    return g_mr_ok
+}
