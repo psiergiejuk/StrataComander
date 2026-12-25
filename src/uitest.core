@@ -394,8 +394,20 @@ fn stest_ui() -> i64 {
     if clip.clip_len() == 17 and _ut_cstr_eq(clip.clip_ptr(), clip.clip_len(), "line one\nline two") == 1 { ok_clip2 = 1 }
     _ut_chk(32, ok_clip2)
 
+    # 33. the right-hand pane can browse an archive independently of the left one
+    _ut_set(0, "/tmp/sc_ui/l")
+    _ut_set(1, "/tmp/sc_ui/l")
+    vfs.v_select_by_name(1, "pack.zip")
+    act.act_archive_enter(1)
+    ok_r = 0
+    if vfs.v_arch_on(1) == 1 and vfs.v_arch_on(0) == 0 { ok_r = 1 }
+    _ut_chk(33, ok_r)
+    act.act_archive_back(1)
+    vfs.v_select_none(1)
+    vfs.v_select_none(0)
+
     if g_ut_fail == 0 {
-        print("self-test-ui: PASS (tabs + sort + hidden + swap + sync + filter + rename + mkdir + delete + copy + insert + archive-vfs + find + compare + mask + nested + clipboard)")
+        print("self-test-ui: PASS (tabs + sort + hidden + swap + sync + filter + rename + mkdir + delete + copy + insert + archive-vfs + find + compare + mask + nested + clipboard + right-pane)")
         return 0
     }
     print("self-test-ui: FAIL")

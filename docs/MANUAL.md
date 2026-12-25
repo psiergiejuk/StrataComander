@@ -501,7 +501,7 @@ Every capability has a headless test; all of them run without a display.
 # note: --self-test-ops and --self-test-r44 copy into the --right directory and
 # therefore need it to be empty (they abort with FAIL if the target exists)
 ./build/strata-comander --self-test-r45        # 28 engine checks
-./build/strata-comander --self-test-ui         # 32 end-to-end action checks
+./build/strata-comander --self-test-ui         # 33 end-to-end action checks
 ./build/strata-comander --self-test-mouse --left tests --right tests
 ./build/strata-comander --self-test-ops --left /tmp/l --right /tmp/r --select demo.txt
 ./build/strata-comander --self-test-r44 --left /tmp/src --right /tmp/dst --select long.txt
@@ -515,14 +515,14 @@ self-test-r45: PASS (tabs + sort + filter + masks + rename + mren + compare + di
                     + copy/delete tasks + zip/tar + hotlist + keymap + modals + du)
 self-test-ui:  PASS (tabs + sort + hidden + swap + sync + filter + rename + mkdir
                     + delete + copy + insert + archive-vfs + find + compare + mask
-                    + nested + clipboard)
+                    + nested + clipboard + right-pane)
 ```
 
 The one-shot runner `tests/run-self-tests.sh` creates the fixtures
 (a 150-line `long.txt` and a `copy_src/` tree for `--self-test-r44`, scratch
 directories for the others) and runs all five suites.
 
-`--self-test-ui` performs **32** checks (the summary line lists the areas) — including
+`--self-test-ui` performs **33** checks (the summary line lists the areas) — including
 entering a zip with `Enter`, extracting a member with `Enter`, walking up with `Backspace`,
 descending into a member folder, and decoding both `text/uri-list` and CRLF clipboard
 payloads.
