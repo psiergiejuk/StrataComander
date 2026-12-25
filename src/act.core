@@ -1036,13 +1036,19 @@ fn act_clip_copy(p: i64) -> i64 {
     if wrote == 0 {
         _act_notice("Clipboard", "Nothing to copy.\n", 1)
     } else {
-        _act_set_msg("Path(s) copied to the in-app clipboard.\n", 0)
+        if clip.clip_publish() == 1 {
+            _act_set_msg("Path(s) copied to the system clipboard (Ctrl+Shift+V pastes).\n", 0)
+        } else {
+            _act_set_msg("Path(s) copied to the in-app clipboard.\n", 0)
+        }
     }
     return 0
 }
 
 @no_alloc
 fn act_clip_paste_editor() -> i64 {
+    # prefer a foreign selection when one is on offer, else fall back to our own buffer
+    if clip.clip_offer_ready() == 1 { clip.clip_pull() }
     if clip.clip_has() == 0 { return 0 }
     cp = clip.clip_ptr()
     n = clip.clip_len()
@@ -1289,9 +1295,13 @@ fn act_key(kc: i64, ctrl: i64, alt: i64, shift: i64, ch: i64, p: i64) -> i64 {
         if ui_shell.ui_get_state(3) == 1 {
             act_clip_paste_editor()
         } else {
+            if clip.clip_offer_ready() == 1 { clip.clip_pull() }
             cp = clip.clip_ptr()
             n = clip.clip_len()
-            for i in 0..n { ui_shell.ui_cmd_ch(arena.rd8(cp + i)) }
+            for i in 0..n {
+                c = arena.rd8(cp + i)
+                if c != 10 { ui_shell.ui_cmd_ch(c) }
+            }
             g_act_dirty = 1
         }
         return 1

@@ -59,6 +59,7 @@ fn _run_wayland_loop(w: i64, h: i64) -> i64 {
     cur_h = h
     fbytes = fb.fb_bytes()
     fd = wayland.win_open("StrataComander", cur_w, cur_h, fbytes)
+    if fd >= 0 { clip.clip_set_fd(fd) }
     if fd < 0 {
         match fd {
             case -1 { print("strata-comander: WAYLAND_DISPLAY not available (use --dump-ppm out.ppm for headless render)") }
