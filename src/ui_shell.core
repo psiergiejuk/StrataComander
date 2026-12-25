@@ -1809,7 +1809,7 @@ fn _help_line(px: i64, py: i64, key: []u8, desc: []u8, sc: i64) {
     fb.fb_draw_str(px, py, key, theme.c_accent(), sc)
     # keep long key names from running into the description column
     kx = px + 108 * sc
-    wide = px + (key.len + 1) * 8 * sc
+    wide = px + (key.len + 2) * 8 * sc
     if wide > kx { kx = wide }
     fb.fb_draw_str(kx, py, desc, theme.c_text(), sc)
 }
@@ -1845,13 +1845,13 @@ fn _draw_help(fw: i64, fh: i64, sc: i64) {
     _help_line(x1, y1 + lh * 7, "Ctrl+Tab / +Tab", "Next tab / click a tab", sc)
     _help_line(x1, y1 + lh * 8, "Ctrl+U", "Swap panels", sc)
     _help_line(x1, y1 + lh * 9, "Ctrl+Left/Right", "Sync opposite panel", sc)
-    _help_line(x1, y1 + lh * 10, "Alt+Left/Right", "Directory history back/forward", sc)
+    _help_line(x1, y1 + lh * 10, "Alt+Left/Right", "History back / forward", sc)
     _help_line(x1, y1 + lh * 11, "Ctrl+H", "Toggle dot-files", sc)
     _help_line(x1, y1 + lh * 12, "Ctrl+R", "Re-read panel", sc)
     _help_line(x1, y1 + lh * 13, "Ctrl+G", "Go to path (was F2)", sc)
     # column 2 — selection, search, sort
     _help_line(x2, y1, "Space / Insert", "Toggle selection", sc)
-    _help_line(x2, y1 + lh, "Num+ / Num- / Num*", "Mask select / unselect / invert", sc)
+    _help_line(x2, y1 + lh, "Num+ / Num- / Num*", "Mask select / invert", sc)
     _help_line(x2, y1 + lh * 2, "Ctrl+S", "Quick filter (Esc clears)", sc)
     _help_line(x2, y1 + lh * 3, "Alt+F7", "Find files (+'c:' content grep)", sc)
     _help_line(x2, y1 + lh * 4, "Shift+F2", "Compare dirs / diff two files", sc)
