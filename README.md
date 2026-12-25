@@ -2,6 +2,8 @@
 
 A dual-pane native file manager written in **pure STRATA** (zero `libc`, zero GTK/Qt/libwayland), rendering via XRGB8888 software framebuffer directly over **Wayland** (`std.wayland`) with headless PPM export and automated self-tests.
 
+![StrataComander dual-pane view with App Dock and MC command bar](shots/dual-pane.png)
+
 ## Layout (`src/`, 26 modules, `16,595` lines)
 
 | File | Lines | Responsibility |
@@ -245,9 +247,15 @@ When `WAYLAND_DISPLAY` is not set, render headlessly to PPM or run built-in test
 
 ### Screenshots
 
-`shots/` holds current reference renders (`dual-pane.png`, `help-cheatsheet.png`,
-`rename-prompt.png`, `delete-confirm.png`, `find-files.png`, `hotlist.png`,
-`user-menu.png`, `archive-vfs.png`), all produced headlessly with `--show-overlay` + `--dump-ppm`.
+All renders below were generated headlessly directly by `build/strata-comander` via `--dump-ppm`:
+
+| Dual-Pane + App Dock + MC Command Bar | Quick-View Code Preview (`Alt+F3`) |
+| --- | --- |
+| ![Dual-Pane](shots/dual-pane.png) | ![Quick-View](shots/quick-view.png) |
+
+| Structured Log Console (`Ctrl+L`) | Keyboard Reference (`F1`) |
+| --- | --- |
+| ![Log Console](shots/log-console.png) | ![F1 Help](shots/help-cheatsheet.png) |
 
 ### Overlay screenshots for visual review
 
