@@ -1035,6 +1035,51 @@ fn ops_open_terminal(dir_ptr: i64, dir_len: i64) -> i64 {
     return 0
 }
 
+/// Opens the cursor file in pane `p` with the desktop default application (`xdg-open`, detached).
+fn ops_open_file_system(p: i64) -> i64 {
+    cur = vfs.v_pget(p, 1)
+    if cur < 0 or cur >= vfs.v_pget(p, 0) { return -1 }
+    if vfs.v_eget(p, cur, 2) == 1 { return 0 }
+    fl = vfs.v_copy_child_path(p, cur, _ops_src.ptr, 1000)
+    if fl <= 0 { return -1 }
+    cb = _ops_sh_cmd.ptr
+    pos = fmt.put_str(cb, 2048, 0, "xdg-open '")
+    for i in 0..fl {
+        c = arena.rd8(_ops_src.ptr + i)
+        if c == 39 {
+            pos = fmt.put_str(cb, 2048, pos, "'\\''")
+        } else if pos < 1900 {
+            arena.wr8(cb + pos, c)
+            pos += 1
+        }
+    }
+    pos = fmt.put_str(cb, 2048, pos, "' >/dev/null 2>&1")
+    arena.wr8(cb + pos, 0)
+    ops_spawn_detached(cb)
+    _set_title("Open (xdg-open)")
+    _set_out_msg("Opened file with system default application.\n", 0)
+    return 0
+}
+
+/// Reads desktop clipboard via wl-paste / xclip / xsel into `dst` (up to `cap-1` bytes).
+fn ops_clip_read(dst: i64, cap: i64) -> i64 {
+    cb = _ops_sh_cmd.ptr
+    cl = fmt.put_str(cb, 2048, 0, "wl-paste -n 2>/dev/null || xclip -o -selection clipboard 2>/dev/null || xsel -ob 2>/dev/null")
+    arena.wr8(cb + cl, 0)
+    wd = _ops_tmp.ptr
+    wl = fmt.put_str(wd, 16, 0, "/tmp")
+    arena.wr8(wd + wl, 0)
+    rc = ops_run_shell(wd, wl, cb, cl)
+    if rc != 0 { return 0 }
+    n = g_ops_out_len
+    if n <= 0 { return 0 }
+    if n > cap - 1 { n = cap - 1 }
+    op = _ops_out.ptr
+    for i in 0..n { arena.wr8(dst + i, arena.rd8(op + i)) }
+    arena.wr8(dst + n, 0)
+    return n
+}
+
 # ---------------------------------------------------------------------------
 # Process Control Center client (delegates 100% to `strata dev proc ... --json`).
 # GUI never sends raw signals directly — same contract as AI agents.
