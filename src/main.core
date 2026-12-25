@@ -942,6 +942,7 @@ if show_overlay_idx >= 0 {
     if _eq_arg(ov, "find") == 1 { act.act_find_open(0) }
     if _eq_arg(ov, "filter") == 1 { act.act_filter_open(0) }
     if _eq_arg(ov, "confirm") == 1 { act.act_delete_open(0) }
+    if _eq_arg(ov, "archive") == 1 { act.act_archive_enter(0) }
     if _eq_arg(ov, "hotlist") == 1 { act.act_hotlist_open(0) }
     if _eq_arg(ov, "usermenu") == 1 { act.act_usermenu_open(0) }
 }

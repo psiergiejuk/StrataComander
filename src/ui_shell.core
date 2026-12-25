@@ -955,6 +955,10 @@ fn _draw_panel(p: i64, x: i64, y: i64, w: i64, h: i64, sc: i64) {
     fx = fb.fb_draw_i64(fx, fty, vfs.v_pget(p, 8), theme.c_text(), sc)
     fx = fb.fb_draw_str(fx, fty, " files  ", theme.c_text_dim(), sc)
     _draw_size_human(fx, fty, vfs.v_pget(p, 4), theme.c_text_dim(), sc)
+    if vfs.v_arch_on(p) == 1 {
+        # archive browsing indicator, kept clear of the size text on its left
+        fb.fb_draw_str(fx + 96 * sc, fty, "[archive]", theme.c_ok(), sc)
+    }
     if vfs.v_hide_dot(p) == 1 {
         fb.fb_draw_str(x + w - 250 * sc, fty, "[.]", theme.c_text_muted(), sc)
     }

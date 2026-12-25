@@ -34,6 +34,9 @@ table pst[2] {
     sort_desc: i64
     show_hidden: i64
     filter_len: i64
+    amode: i64
+    aprefix_len: i64
+    areal_len: i64
 }
 
 buf _v_path[1024]
@@ -48,6 +51,43 @@ buf _v_du_dents[16384]
 buf _v_du_stat[144]
 buf _v_du_path[1024]
 buf _v_mask[128]
+buf _v_areal[2048]
+buf _v_aprefix[1024]
+buf _v_apath[2048]
+
+@no_alloc
+fn _v_areal_ptr(p: i64) -> i64 = _v_areal.ptr + p * 1024
+
+@no_alloc
+fn _v_aprefix_ptr(p: i64) -> i64 = _v_aprefix.ptr + p * 512
+
+@no_alloc
+fn _v_apath_ptr(p: i64) -> i64 = _v_apath.ptr + p * 1024
+
+/// Recomputes the panel path shown while browsing an archive: <archive>[/<inner>/...].
+fn _v_arch_path_refresh(p: i64) -> i64 {
+    ap = _v_apath_ptr(p)
+    al = _c_len(ap)
+    pf = _v_aprefix_ptr(p)
+    pl = pst.aprefix_len[p]
+    if pl <= 0 {
+        v_set_path(p, ap, al)
+        return al
+    }
+    tmp = _v_tmp.ptr
+    m = al
+    for i in 0..al { arena.wr8(tmp + i, arena.rd8(ap + i)) }
+    if m > 0 and arena.rd8(tmp + m - 1) != 47 {
+        arena.wr8(tmp + m, 47)
+        m += 1
+    }
+    for i in 0..pl { arena.wr8(tmp + m + i, arena.rd8(pf + i)) }
+    m += pl
+    if m > 0 and arena.rd8(tmp + m - 1) == 47 { m -= 1 }
+    arena.wr8(tmp + m, 0)
+    v_set_path_ptr(p, tmp, m)
+    return m
+}
 var g_v_du_files, g_v_du_trunc: i64
 
 var g_prev_len, g_prev_kind, g_prev_file_sz, g_prev_valid_json, g_prev_ring_slots, g_prev_ring_seq: i64
@@ -794,7 +834,256 @@ fn _swap_ent(a: i64, b: i64) {
 }
 
 @no_alloc
+@no_alloc fn v_arch_on(p: i64) -> i64 = pst.amode[p]
+@no_alloc fn v_arch_prefix_len(p: i64) -> i64 = pst.aprefix_len[p]
+
+/// Leaves archive browsing: restores the real directory the archive lives in.
+fn v_arch_exit(p: i64) -> i64 {
+    if pst.amode[p] == 0 { return 0 }
+    pst.amode[p] = 0
+    rp = _v_areal_ptr(p)
+    rl = pst.areal_len[p]
+    v_set_path(p, rp, rl)
+    pst.aprefix_len[p] = 0
+    arena.wr8(_v_aprefix_ptr(p), 0)
+    pst.cursor[p] = 0
+    pst.scroll[p] = 0
+    pst.filter_len[p] = 0
+    v_refresh(p)
+    return 1
+}
+
+/// Enters the archive at `apath` (absolute) using the pane's current directory as the
+/// place we return to on `..`.
+fn v_arch_enter(p: i64, apath: i64, alen: i64) -> i64 {
+    # `arch` can only keep one archive open, so the other pane leaves archive mode
+    if pst.amode[1 - p] == 1 { v_arch_exit(1 - p) }
+    rp = _v_areal_ptr(p)
+    rl = v_copy_path(p, rp, 1000)
+    pst.areal_len[p] = rl
+    fmtv = arch.ar_open(apath)
+    if fmtv == 0 { return -1 }
+    pst.amode[p] = 1
+    pst.aprefix_len[p] = 0
+    arena.wr8(_v_aprefix_ptr(p), 0)
+    ap = _v_apath_ptr(p)
+    for i in 0..alen {
+        if i < 1000 { arena.wr8(ap + i, arena.rd8(apath + i)) }
+    }
+    arena.wr8(ap + alen, 0)
+    # pane path = <archive path>
+    v_set_path(p, apath, alen)
+    pst.cursor[p] = 0
+    pst.scroll[p] = 0
+    pst.filter_len[p] = 0
+    v_refresh(p)
+    return fmtv
+}
+
+/// Re-opens the archive currently shown by `p` (needed after another module re-opened a
+/// different archive file).
+fn v_arch_reload(p: i64) -> i64 {
+    if pst.amode[p] == 0 { return 0 }
+    pp = _v_apath_ptr(p)
+    n = arch.ar_open(pp)
+    if n == 0 { return -1 }
+    v_refresh(p)
+    return n
+}
+
+/// Descends into the archive sub-directory `name` of the pane's current position.
+fn v_arch_descend(p: i64, name: i64, nl: i64) -> i64 {
+    if pst.amode[p] == 0 { return 0 }
+    ap = _v_aprefix_ptr(p)
+    pl = pst.aprefix_len[p]
+    if pl + nl + 2 >= 500 { return -1 }
+    for i in 0..nl {
+        arena.wr8(ap + pl + i, arena.rd8(name + i))
+    }
+    arena.wr8(ap + pl + nl, 47)
+    pst.aprefix_len[p] = pl + nl + 1
+    arena.wr8(ap + pl + nl + 1, 0)
+    pst.cursor[p] = 0
+    pst.scroll[p] = 0
+    _v_arch_path_refresh(p)
+    v_refresh(p)
+    return 1
+}
+
+/// Moves one level up inside the archive, or leaves it at the archive root.
+fn v_arch_parent(p: i64) -> i64 {
+    if pst.amode[p] == 0 { return 0 }
+    pl = pst.aprefix_len[p]
+    if pl <= 0 { return v_arch_exit(p) }
+    ap = _v_aprefix_ptr(p)
+    m = pl - 1
+    if m > 0 and arena.rd8(ap + m - 1) == 47 { m -= 1 }
+    cut = 0
+    for i in 0..m {
+        if arena.rd8(ap + i) == 47 { cut = i + 1 }
+    }
+    arena.wr8(ap + cut, 0)
+    pst.aprefix_len[p] = cut
+    pst.cursor[p] = 0
+    pst.scroll[p] = 0
+    _v_arch_path_refresh(p)
+    v_refresh(p)
+    return 1
+}
+
+/// Builds the full member name (inside the archive) for entry `idx` of pane `p`.
+/// Returns the length written to `dst`, or -1 if the entry is not an archive member.
+fn v_arch_member(p: i64, idx: i64, dst: i64, cap: i64) -> i64 {
+    if pst.amode[p] == 0 { return -1 }
+    cur = idx
+    if cur < 0 or cur >= pst.count[p] { return -1 }
+    ap = _v_aprefix_ptr(p)
+    pl = pst.aprefix_len[p]
+    np = v_name_ptr(p, cur)
+    nl = v_eget(p, cur, 0)
+    if pl + nl + 2 >= cap { return -1 }
+    for i in 0..pl { arena.wr8(dst + i, arena.rd8(ap + i)) }
+    for i in 0..nl { arena.wr8(dst + pl + i, arena.rd8(np + i)) }
+    arena.wr8(dst + pl + nl, 0)
+    return pl + nl
+}
+
+/// Finds the archive member index for entry `idx` of pane `p` (-1 when absent).
+fn v_arch_member_index(p: i64, idx: i64) -> i64 {
+    member = _v_tmp.ptr
+    ml = v_arch_member(p, idx, member, 1000)
+    if ml <= 0 { return -1 }
+    for i in 0..arch.ar_count() {
+        nl = arch.ar_name_len(i)
+        if nl == ml {
+            same = 1
+            np = arch.ar_name_ptr(i)
+            for j in 0..ml {
+                if arena.rd8(np + j) != arena.rd8(member + j) { same = 0 break }
+            }
+            if same == 1 { return i }
+        }
+    }
+    return -1
+}
+
+/// Lists the members of the open archive as directory entries (archive mode equivalent
+/// of the getdents pass in v_refresh).
+fn _v_arch_list(p: i64) -> i64 {
+    base = p * 1024
+    nb = _v_nbase(p)
+    cnt = 0
+    npos = 0
+    max_sz = 1
+    tot_sz = 0
+    dcnt = 0
+    fcnt = 0
+    arena.wr8(nb, 46)
+    arena.wr8(nb + 1, 46)
+    arena.wr8(nb + 2, 0)
+    ents.name_off[base] = 0
+    ents.name_len[base] = 2
+    ents.size[base] = 0
+    ents.mtime[base] = 0
+    ents.kind[base] = 1
+    ents.selected[base] = 0
+    ents.dusz[base] = 0
+    cnt = 1
+    npos = 3
+    pp = _v_aprefix_ptr(p)
+    pl = pst.aprefix_len[p]
+    for i in 0..arch.ar_count() {
+        np = arch.ar_name_ptr(i)
+        nl = arch.ar_name_len(i)
+        if nl <= pl { continue }
+        ok = 1
+        for j in 0..pl {
+            if arena.rd8(np + j) != arena.rd8(pp + j) { ok = 0 break }
+        }
+        if ok == 0 { continue }
+        st = pl
+        slash = 0
+        for j in st..nl {
+            if arena.rd8(np + j) == 47 { slash = j break }
+        }
+        nm_len = nl - st
+        isdir = 0
+        if slash > 0 {
+            nm_len = slash - st
+            isdir = 1
+        } else if arch.ar_isdir(i) == 1 {
+            isdir = 1
+        }
+        if nm_len <= 0 { continue }
+        if pst.show_hidden[p] == 1 and arena.rd8(np + st) == 46 { continue }
+        if pst.filter_len[p] > 0 {
+            if _v_contains_ci(np + st, nm_len, _v_filter.ptr, pst.filter_len[p]) == 0 { continue }
+        }
+        dup = 0
+        for k in 1..cnt {
+            kl = ents.name_len[base + k]
+            if kl == nm_len {
+                ko = ents.name_off[base + k]
+                same = 1
+                for j in 0..kl {
+                    if arena.rd8(nb + ko + j) != arena.rd8(np + st + j) { same = 0 break }
+                }
+                if same == 1 { dup = 1 break }
+            }
+        }
+        if dup == 1 { continue }
+        if cnt >= 1024 { break }
+        if npos + nm_len + 1 >= 32768 { break }
+        for j in 0..nm_len { arena.wr8(nb + npos + j, arena.rd8(np + st + j)) }
+        arena.wr8(nb + npos + nm_len, 0)
+        idx = base + cnt
+        ents.name_off[idx] = npos
+        ents.name_len[idx] = nm_len
+        ents.size[idx] = arch.ar_size(i)
+        ents.mtime[idx] = 0
+        # classify by extension so the KIND column keeps working inside archives
+        knd = _classify_name(np + st, nm_len, 32768)
+        if isdir == 1 { knd = 1 }
+        ents.kind[idx] = knd
+        ents.selected[idx] = 0
+        ents.dusz[idx] = 0
+        if isdir == 1 {
+            dcnt += 1
+        } else {
+            fcnt += 1
+            tot_sz += ents.size[idx]
+            if ents.size[idx] > max_sz { max_sz = ents.size[idx] }
+        }
+        npos += nm_len + 1
+        cnt += 1
+    }
+    sm = pst.sort_mode[p]
+    i = 1
+    loop i < cnt {
+        j = i
+        loop j > 0 {
+            if _cmp_entries(base + j - 1, base + j, p, sm) <= 0 { break }
+            _swap_ent(base + j - 1, base + j)
+            j -= 1
+        }
+        i += 1
+    }
+    pst.count[p] = cnt
+    pst.max_sz[p] = max_sz
+    pst.total_sz[p] = tot_sz
+    pst.dir_cnt[p] = dcnt
+    pst.file_cnt[p] = fcnt
+    pst.has_strata_toml[p] = 0
+    pst.sel_cnt[p] = 0
+    pst.sel_sz[p] = 0
+    if pst.cursor[p] >= cnt { pst.cursor[p] = cnt - 1 }
+    if pst.cursor[p] < 0 { pst.cursor[p] = 0 }
+    if pst.scroll[p] > pst.cursor[p] { pst.scroll[p] = pst.cursor[p] }
+    return cnt
+}
+
 fn v_refresh(p: i64) -> i64 {
+    if pst.amode[p] == 1 { return _v_arch_list(p) }
     base = p * 1024
     nb = _v_nbase(p)
     pp = _v_pptr(p)

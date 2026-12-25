@@ -722,23 +722,70 @@ fn act_compare(p: i64) -> i64 {
 # Archives
 # ============================================================================
 
+/// Enters the archive under the cursor as a *directory*: the panel then lists the
+/// members, `Enter` descends into sub-folders, `Enter` on a file extracts it to the
+/// opposite panel and `Backspace` goes up (and finally leaves the archive).
 @no_alloc
 fn act_archive_enter(p: i64) -> i64 {
     cur = vfs.v_pget(p, 1)
     if cur < 0 or cur >= vfs.v_pget(p, 0) { return 1 }
     if vfs.v_child_path_into(p, cur, _act_tmp.ptr, 1000) <= 0 { return 1 }
+    pl = _act_slen(_act_tmp.ptr)
     if arch.ar_ext(_act_tmp.ptr) == 0 { return 1 }
-    fmtv = arch.ar_open(_act_tmp.ptr)
+    fmtv = vfs.v_arch_enter(p, _act_tmp.ptr, pl)
     if fmtv == 0 {
         _act_notice("Archive", "Unsupported or damaged archive.\n", 1)
         return 1
     }
-    t = "Archive contents (Enter extract selection)"
-    mdl.md_open_list(MD_L_ARCHIVE, t, "Enter extract to opposite panel | Esc close")
-    for i in 0..arch.ar_count() {
-        mdl.md_list_add_tag(arch.ar_name_ptr(i), arch.ar_name_len(i), i)
+    _act_set_msg("Archive opened. Backspace leaves it, Enter on a file extracts to the opposite panel.\n", 0)
+    g_act_dirty = 1
+    return 0
+}
+
+/// Enter while the panel is inside an archive.
+@no_alloc
+fn act_archive_key_enter(p: i64) -> i64 {
+    cur = vfs.v_pget(p, 1)
+    if cur < 0 or cur >= vfs.v_pget(p, 0) { return 1 }
+    np = vfs.v_name_ptr(p, cur)
+    nl = vfs.v_eget(p, cur, 0)
+    if nl == 2 and arena.rd8(np) == 46 and arena.rd8(np + 1) == 46 {
+        vfs.v_arch_parent(p)
+        g_act_dirty = 1
+        return 0
     }
-    set_list_hint_count(arch.ar_count(), 0)
+    if vfs.v_eget(p, cur, 2) == 1 {
+        if vfs.v_arch_descend(p, np, nl) == 1 { g_act_dirty = 1 }
+        return 0
+    }
+    return act_archive_extract_entry(p, cur)
+}
+
+/// Extracts one archive member (the cursor entry) into the opposite panel.
+@no_alloc
+fn act_archive_extract_entry(p: i64, cur: i64) -> i64 {
+    mi = vfs.v_arch_member_index(p, cur)
+    if mi < 0 {
+        _act_notice("Archive", "Member not found in the archive.\n", 1)
+        return 1
+    }
+    if arch.ar_extract(mi, vfs.v_path_ptr(1 - p)) < 0 {
+        _act_notice("Archive", "Extraction failed (member too large or destination unwritable).\n", 1)
+        return 1
+    }
+    vfs.v_refresh(1 - p)
+    np = vfs.v_name_ptr(p, cur)
+    nl = vfs.v_eget(p, cur, 0)
+    _act_set_msg("Extracted to the opposite panel.\n", 0)
+    vfs.v_select_by_name_ptr(1 - p, np, nl)
+    g_act_dirty = 1
+    return 0
+}
+
+/// Backspace while the panel is inside an archive.
+@no_alloc
+fn act_archive_back(p: i64) -> i64 {
+    vfs.v_arch_parent(p)
     g_act_dirty = 1
     return 0
 }
@@ -1290,8 +1337,12 @@ fn act_key(kc: i64, ctrl: i64, alt: i64, shift: i64, ch: i64, p: i64) -> i64 {
         act_unpack_open(p)
         return 1
     }
-    # Enter on an archive browses its members instead of trying to open the file
+    # Enter inside an archive navigates / extracts instead of opening a file
     if kc == 28 and ctrl == 0 and alt == 0 and ui_shell.ui_cmd_len() == 0 {
+        if vfs.v_arch_on(p) == 1 {
+            act_archive_key_enter(p)
+            return 1
+        }
         cur = vfs.v_pget(p, 1)
         if cur >= 0 and cur < vfs.v_pget(p, 0) {
             np = vfs.v_name_ptr(p, cur)
@@ -1302,6 +1353,11 @@ fn act_key(kc: i64, ctrl: i64, alt: i64, shift: i64, ch: i64, p: i64) -> i64 {
             }
         }
         return 0
+    }
+    # Backspace inside an archive walks up the member tree
+    if kc == 14 and ctrl == 0 and alt == 0 and vfs.v_arch_on(p) == 1 and ui_shell.ui_cmd_len() == 0 {
+        act_archive_back(p)
+        return 1
     }
     # classic function keys now drive the planned-task engine (progress + conflicts)
     if kc == 59 and ctrl == 0 and alt == 0 {
