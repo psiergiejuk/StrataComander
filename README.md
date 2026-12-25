@@ -25,7 +25,7 @@ A dual-pane native file manager written in **pure STRATA** (zero `libc`, zero GT
 | `src/cmpr.core` | 207 | Directory compare and file diff |
 | `src/fb.core` | 158 | XRGB8888 framebuffer drawing primitives |
 | `src/icons.core` | 146 | `.rodata` nibble-packed bitmap icons |
-| `src/clip.core` | 70 | In-app clipboard buffer |
+| `src/clip.core` | 169 | Clipboard buffer + Wayland publish/paste |
 | `src/theme.core` | 41 | Palette and theme colors |
 | `src/font8x16.core` | 11 | Embedded 8×16 bitmap font wrapper |
 
@@ -78,7 +78,7 @@ When `WAYLAND_DISPLAY` is not set, render headlessly to PPM or run built-in test
 
 `shots/` holds current reference renders (`dual-pane.png`, `help-cheatsheet.png`,
 `rename-prompt.png`, `delete-confirm.png`, `find-files.png`, `hotlist.png`,
-`user-menu.png`), all produced headlessly with `--show-overlay` + `--dump-ppm`.
+`user-menu.png`, `archive-vfs.png`), all produced headlessly with `--show-overlay` + `--dump-ppm`.
 
 ### Overlay screenshots for visual review
 
@@ -86,6 +86,8 @@ When `WAYLAND_DISPLAY` is not set, render headlessly to PPM or run built-in test
 # rename prompt / find dialog / delete confirmation / hotlist / user menu / F1 cheat sheet
 ./build/strata-comander --left /tmp --right ~ --show-overlay rename --dump-ppm /tmp/rename.ppm
 ./build/strata-comander --left /tmp --right ~ --show-overlay help   --dump-ppm /tmp/help.ppm
+./build/strata-comander --left /tmp/az --right /tmp/az/right --select pack.zip \
+  --show-overlay archive --dump-ppm /tmp/archive.ppm   # archive browsing
 ```
 
 ### Shell integration
@@ -115,9 +117,14 @@ When `WAYLAND_DISPLAY` is not set, render headlessly to PPM or run built-in test
 - **Find files** — `Alt+F7`, `c:` prefix greps file contents; results are jumpable.
 - **Compare** — `Shift+F2` directory comparison and line diff.
 - **Multi-Rename** — `Ctrl+M` with `[N] [C] [F] [E] [Y] [M] [D] [T] [L] [U]` tokens and a live preview.
-- **Archives** — browse/extract `.zip`, `.tar`, `.tar.gz`; create stored zips with `Alt+F5`.
+- **Archives as directories** — `Enter` on a `.zip`/`.tar`/`.tar.gz` turns the panel into the
+  archive: descend into member folders, `Backspace` walks back up (and out), `Enter` on a
+  member extracts it into the opposite panel, `Alt+F9` extracts everything, `Alt+F5` creates
+  a stored zip.
 - **Hotlist (`Ctrl+D`)**, **user menu (`F9`)**, **external tools (`Alt+T`)**, **command palette (`Ctrl+P`)** — all configurable via `strcomander.toml`.
-- **Clipboard** — `Ctrl+Shift+C` copies the selected paths, `Ctrl+Shift+V` pastes them.
+- **Clipboard** — `Ctrl+Shift+C` copies the selected paths and publishes them to the desktop
+  clipboard through `wl_data_device_manager` (works from other applications too);
+  `Ctrl+Shift+V` pastes, converting `text/uri-list` selections back into plain paths.
 - **Keymap profiles** — `[keys] keymap = "hybrid" | "mc" | "tc"`.
 
 Other flags implemented in `src/main.core`: `--scale`, `--select`, `--run-action`, `--edit`, `--edit-side`, `--tools`, `--goto`, `--qv-scroll`, `--printwd-file`, `--show-overlay`, `--self-test-r45`, `--self-test-ui`, `--self-test-img`, `--self-test-proc`, `--proc-start`, `--proc-prev`, `--proc-attach`, `--proc-act`, `--proc-prod`, `--hover`, `--inspector`, `--no-inspector`.

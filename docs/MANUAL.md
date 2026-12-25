@@ -89,7 +89,7 @@ Current build: **~690 KB**, **11 779 lines** of STRATA across 22 modules.
 | `--run-action NAME` | Run a STRATA toolchain action at start-up (`check`, `test`, `build`, `run`, `xray`, `dev`) |
 | `--palette`, `--inspector`, `--no-inspector`, `--edit`, `--edit-side`, `--tools`, `--goto` | Start with an overlay already open |
 | `--hover X Y`, `--qv-scroll N` | Force hover position / Quick-View scroll offset (used for visual regression) |
-| `--show-overlay NAME` | Open an overlay before dumping: `help`, `rename`, `find`, `filter`, `confirm`, `hotlist`, `usermenu` |
+| `--show-overlay NAME` | Open an overlay before dumping: `help`, `rename`, `find`, `filter`, `confirm`, `hotlist`, `usermenu`, `archive` (enters the selected archive) |
 
 Examples:
 
@@ -293,10 +293,19 @@ or `tar` is needed at run time.
 | `.tar.gz` / `.tgz` | yes | yes | — |
 | `.gz` | detected | — | — |
 
-* **Browse** — press `Enter` on an archive: its members are listed like a directory and
-  the panel path shows the archive. Directories inside the archive are traversed too.
-* **Extract** — `Alt+F9` extracts the cursor archive (or all members of the open archive)
-  into the opposite panel, creating intermediate directories as needed.
+* **Browse** — press `Enter` on an archive and the panel *becomes* the archive: the member
+  list replaces the file list, the tab and path row show the archive file, and the footer
+  gains an `[archive]` badge. It behaves like a directory:
+  * `Enter` on a member directory descends into it (the path grows, e.g.
+    `/tmp/az/pack.zip/docs`), `Enter` on `..` or `Backspace` goes back up one level,
+    and going up from the archive root returns to the real directory the panel came from.
+  * Only one archive is open at a time — opening one in the other panel leaves the first.
+  * `Ctrl+R` re-reads the member list, and the quick filter (`Ctrl+F`), masks
+    (`Num +`), sorting and hidden-file toggle all work inside the archive.
+* **Extract one member** — `Enter` on a member file extracts it to the opposite panel
+  (which is then refreshed and the new file selected).
+* **Extract everything** — `Alt+F9` extracts the cursor archive (or all members of the open
+  archive) into the opposite panel, creating intermediate directories as needed.
 * **Create** — `Alt+F5` packs the selection (or the cursor entry) into `<name>.zip` in the
   opposite panel. Entries are stored, never compressed — a deliberate zero-dependency
   trade-off.
@@ -391,6 +400,16 @@ active panel's directory as the working directory (`ops_run_shell`).
 | Insert full quoted path | `Ctrl+Enter` |
 | Copy the selected path(s) to the clipboard | `Ctrl+Shift+C` |
 | Paste the clipboard into the command line / editor | `Ctrl+Shift+V` |
+
+The clipboard is shared with the rest of the desktop. `Ctrl+Shift+C` puts the shell-quoted
+paths into StrataComander's buffer *and* publishes it as `text/plain;charset=utf-8` through
+`wl_data_device_manager` (the server side of `wl_data_source.send` is served from the
+Wayland event loop, so other applications really do receive the text). `Ctrl+Shift+V`
+prefers a foreign selection when one is on offer: `text/plain` payloads are pasted as typed,
+`text/uri-list` payloads (copied files in a file manager) are converted back to plain paths
+with `%XX` escapes decoded, `file://` stripped, entries joined by a space and CR stripped.
+Without a compositor that exposes the data-device manager the buffer stays in-app only, and
+the status line says which of the two happened.
 | Command history | `Up` / `Down` while the command line has focus |
 | Clear the command line | `Esc` |
 | Toggle the console drawer | `Ctrl+O` / `Ctrl+X` |
@@ -482,7 +501,7 @@ Every capability has a headless test; all of them run without a display.
 # note: --self-test-ops and --self-test-r44 copy into the --right directory and
 # therefore need it to be empty (they abort with FAIL if the target exists)
 ./build/strata-comander --self-test-r45        # 28 engine checks
-./build/strata-comander --self-test-ui         # 18 end-to-end action checks
+./build/strata-comander --self-test-ui         # 32 end-to-end action checks
 ./build/strata-comander --self-test-mouse --left tests --right tests
 ./build/strata-comander --self-test-ops --left /tmp/l --right /tmp/r --select demo.txt
 ./build/strata-comander --self-test-r44 --left /tmp/src --right /tmp/dst --select long.txt
@@ -495,14 +514,18 @@ Expected output:
 self-test-r45: PASS (tabs + sort + filter + masks + rename + mren + compare + diff + find
                     + copy/delete tasks + zip/tar + hotlist + keymap + modals + du)
 self-test-ui:  PASS (tabs + sort + hidden + swap + sync + filter + rename + mkdir
-                    + delete + copy + insert + archive + find + compare + mask)
+                    + delete + copy + insert + archive-vfs + find + compare + mask
+                    + nested + clipboard)
 ```
 
 The one-shot runner `tests/run-self-tests.sh` creates the fixtures
 (a 150-line `long.txt` and a `copy_src/` tree for `--self-test-r44`, scratch
 directories for the others) and runs all five suites.
 
-`--self-test-ui` performs **25** checks (the summary line lists the areas).
+`--self-test-ui` performs **32** checks (the summary line lists the areas) — including
+entering a zip with `Enter`, extracting a member with `Enter`, walking up with `Backspace`,
+descending into a member folder, and decoding both `text/uri-list` and CRLF clipboard
+payloads.
 `--self-test-r45` (src/stest.core) works on module APIs and fake filesystems under
 `/tmp/sc_r45`; `--self-test-ui` (src/uitest.core) starts with a clean `/tmp/sc_ui`, then
 drives the real action layer — opening tabs, clicking sort, renaming through the modal,
@@ -533,7 +556,7 @@ src/img_view.core   372  native image preview (PNG/JPEG/GIF/BMP/PPM/TGA)
 src/cmpr.core       207  directory compare and file diff
 src/fb.core         158  XRGB8888 drawing primitives
 src/icons.core      146  packed bitmap icons
-src/clip.core        70  clipboard buffer
+src/clip.core       150  clipboard buffer + Wayland publish/paste
 src/theme.core       41  palette
 src/font8x16.core    11  font wrapper
 ```
@@ -582,6 +605,11 @@ Panel clicks follow the mirror-image route: `ui_shell.ui_handle_click` emits
 * Symlinks are listed and matched by their own `lstat` type; they are never followed
   during recursive copy.
 * Progressive JPEG (SOF2) shows dimensions but no pixels.
+* One archive is open at a time; a member list is capped at 512 entries and members larger
+  than the 4 MiB buffer cannot be extracted.
+* The desktop clipboard needs a compositor exposing `wl_data_device_manager`; without one
+  `Ctrl+Shift+C`/`Ctrl+Shift+V` stay in-app. Pasting waits up to 300 ms for the owner to
+  answer, then falls back to the in-app buffer.
 * The window manager may intercept `Alt+F4`; rebind it in the WM if you want the
   in-app editor shortcut.
 
