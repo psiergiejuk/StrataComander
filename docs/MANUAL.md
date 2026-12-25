@@ -164,7 +164,10 @@ the byte count.
 * **Command line** — always visible (MC style). Typing goes here; `Enter` runs the
   command; `cd <path>` changes the active panel.
 * **Console drawer** — command output, operation notices and error messages. `Ctrl+O`
-  or `Ctrl+X` toggles it.
+  or `Ctrl+X` toggles it. The drawer has two sources switched with `Ctrl+L`:
+  `OUTPUT` (raw result of the last operation) and `LOG` (structured ring of the last
+  64 events, one per line, tagged `[D]`/`[I]`/`[W]`/`[E]`). Both views are
+  tail-anchored, the mouse wheel scrolls them, and `Ctrl+K` clears both.
 * **Bottom bar** — clickable pills for the function keys; `F1 Help` opens the cheat
   sheet. The right end shows the `zero-libc | zero-heap` badge.
 
@@ -441,6 +444,9 @@ the status line says which of the two happened.
 | Command history | `Up` / `Down` while the command line has focus |
 | Clear the command line | `Esc` |
 | Toggle the console drawer | `Ctrl+O` / `Ctrl+X` |
+| Switch drawer source OUTPUT ↔ LOG | `Ctrl+L` |
+| Clear OUTPUT drawer + log ring | `Ctrl+K` |
+| Scroll the drawer | mouse wheel (header shows `up N`) |
 
 Special commands understood by the built-in shell helper: `cd <path>` (changes the active
 panel), `clear` (clears the console), `exit` (quits).
@@ -529,7 +535,7 @@ Every capability has a headless test; all of them run without a display.
 # note: --self-test-ops and --self-test-r44 copy into the --right directory and
 # therefore need it to be empty (they abort with FAIL if the target exists)
 ./build/strata-comander --self-test-r45        # 28 engine checks
-./build/strata-comander --self-test-ui         # 68 end-to-end action checks
+./build/strata-comander --self-test-ui         # 81 end-to-end action checks
 ./build/strata-comander --self-test-mouse --left tests --right tests
 ./build/strata-comander --self-test-ops --left /tmp/l --right /tmp/r --select demo.txt
 ./build/strata-comander --self-test-r44 --left /tmp/src --right /tmp/dst --select long.txt
@@ -543,20 +549,24 @@ self-test-r45: PASS (tabs + sort + filter + masks + rename + mren + compare + di
                     + copy/delete tasks + zip/tar + hotlist + keymap + modals + du)
 self-test-ui:  PASS (tabs + sort + hidden + swap + sync + filter + rename + mkdir
                     + delete + copy + insert + archive-vfs + find + compare + mask
-                    + nested + clipboard + right-pane)
+                    + nested + clipboard + right-pane + context-menu + editor-completion
+                    + apps-dock + menu-extras + undo-redo + dock-expand + log-ring
+                    + console-scroll + output-tail)
 ```
 
 The one-shot runner `tests/run-self-tests.sh` creates the fixtures
 (a 150-line `long.txt` and a `copy_src/` tree for `--self-test-r44`, scratch
 directories for the others) and runs all five suites.
 
-`--self-test-ui` performs **68** checks (the summary line lists the areas) — including
+`--self-test-ui` performs **81** checks (the summary line lists the areas) — including
 entering a zip with `Enter`, extracting a member with `Enter`, walking up with `Backspace`,
 descending into a member folder, decoding both `text/uri-list` and CRLF clipboard
 payloads, recursive directory deletion, `Ctrl+F1`/`Ctrl+F2` drives+favorites, the right-click
-*File actions* menu (8 entries, rename prompt, QuickView return, no menu outside a row) and
-the editor (Tab completion over identifiers from the file, accepting a suggestion, auto-indent,
-pixel→line/column mapping for clicks).
+*File actions* menu (8 entries, rename prompt, QuickView return, no menu outside a row),
+the editor (Tab completion over identifiers from the file, accepting a suggestion,
+auto-indent, pixel→line/column mapping for clicks) and the log/console layer (level filter,
+ring wrap with a drop counter, view filter, tail anchor and scroll clamping for both
+drawer sources, plus `--log-dump` on real mkdir/copy/delete runs).
 `--self-test-r45` (src/stest.core) works on module APIs and fake filesystems under
 `/tmp/sc_r45`; `--self-test-ui` (src/uitest.core) starts with a clean `/tmp/sc_ui`, then
 drives the real action layer — opening tabs, clicking sort, renaming through the modal,
@@ -568,28 +578,32 @@ disk.
 ## 20. Architecture and module map
 
 ```
-src/main.core       971  CLI, Wayland loop, key/click routing, self-test hooks
-src/ui_shell.core  2367  layout, panels, tab strip, headers, overlays, hit-testing
-src/act.core       1400  action layer: every shortcut/click -> one code path
-src/ops.core       1551  shell runner, config parsing, tools, palette items
-src/vfs.core       1107  directory listing, sorting, selection, metadata
-src/task.core       602  planned file operations, conflict resolution, progress
-src/arch.core       570  zip/tar/gzip reader, zip writer, extraction
-src/mren.core       356  multi-rename engine and preview
-src/stest.core      355  engine self-test (28 checks)
-src/find.core       295  recursive find (name + content)
-src/nav.core        260  tabs and directory history
-src/uitest.core     259  end-to-end action self-test (18 checks)
-src/mdl.core        241  modal engine (prompt / list / confirm)
-src/keys.core       220  keymap profiles and per-action key predicates
-src/editor.core     220  text editor
-src/img_view.core   372  native image preview (PNG/JPEG/GIF/BMP/PPM/TGA)
-src/cmpr.core       207  directory compare and file diff
-src/fb.core         158  XRGB8888 drawing primitives
-src/icons.core      146  packed bitmap icons
-src/clip.core       150  clipboard buffer + Wayland publish/paste
-src/theme.core       41  palette
-src/font8x16.core    11  font wrapper
+src/main.core      1116  CLI, Wayland loop, key/click routing, self-test hooks
+src/ui_shell.core  2827  layout, panels, tab strip, headers, overlays, hit-testing, console
+src/act.core       1997  action layer: every shortcut/click -> one code path
+src/ops.core       1894  shell runner, config parsing, tools, palette items, OUTPUT buffer
+src/vfs.core       1488  directory listing, sorting, selection, metadata
+src/remote.core     794  remote VFS: native FTP (PASV) + SSH/SCP
+src/task.core        608  planned file operations, conflict resolution, progress
+src/drives.core     321  drive / mount-point scanner (Alt+F1 / Alt+F2)
+src/arch.core        546  zip/tar/gzip reader, zip writer, extraction
+src/mren.core        356  multi-rename engine and preview
+src/stest.core       356  engine self-test (28 checks)
+src/find.core        295  recursive find (name + content)
+src/nav.core         260  tabs and directory history
+src/uitest.core      800  end-to-end action self-test (81 checks)
+src/mdl.core         272  modal engine (prompt / list / confirm)
+src/log.core         224  structured log: levels, 64-slot ring, console view (leaf module)
+src/keys.core        233  keymap profiles and per-action key predicates
+src/editor.core      637  text editor
+src/apps.core        467  app dock, icons, command expansion (%f/%p/%d)
+src/img_view.core    372  native image preview (PNG/JPEG/GIF/BMP/PPM/TGA)
+src/cmpr.core        207  directory compare and file diff
+src/clip.core        169  clipboard buffer + Wayland publish/paste
+src/fb.core          158  XRGB8888 drawing primitives
+src/icons.core       146  packed bitmap icons
+src/theme.core         41  palette
+src/font8x16.core      11  font wrapper
 ```
 
 Data flow for a keystroke:
@@ -654,6 +668,27 @@ Panel clicks follow the mirror-image route: `ui_shell.ui_handle_click` emits
 | Archive extraction refuses | Member larger than the 4 MiB buffer, or a path escaping the destination |
 | `cd` does not change the panel | The command line must start with `cd ` and the path must exist |
 
+## 22. Log (`src/log.core`)
+
+Every user-visible event also lands in a structured ring, so a transient notice can
+be re-read after the OUTPUT drawer has been overwritten by the next operation.
+
+| Property | Value |
+| --- | --- |
+| Levels | `0=debug 1=info 2=warn 3=error`, `4=off` (`--log-level N`) |
+| Ring | 64 slots × 160 B = 10,240 B static (`level` + relative `ms` + length + ≤136 B text) |
+| One record | one console line — the message is cut at its first newline |
+| Counters | `D/I/W/E` per level in the drawer header, plus `drop N` once the ring wraps |
+| View filter | `log_set_view(0..3)` hides quieter records without deleting them |
+| Producers | `ops` (every operation result: `rc != 0` → error, else info), `act._act_notice`, the five Wayland startup failures, one startup line |
+| Sink | the drawer (`Ctrl+L`) and `--log-dump` (stdout, headless); nothing else in the app writes to stdout except the Wayland error lines and the self-test reporters |
+| Dump format | `[D]/[I]/[W]/[E] <text>` plus a trailer `records: N` / `dropped: N` |
+
+`--dump-ppm` fixtures for visual review: `--console-log`, `--log-fill N`,
+`--out-fill N`, `--con-scroll N`.
+
+---
+
 ---
 
 ## Appendix A — complete keybinding table
@@ -712,6 +747,8 @@ Panel clicks follow the mirror-image route: `ui_shell.ui_handle_click` emits
 | `Ctrl+Enter` | Insert full path |
 | `Ctrl+Shift+C` / `Ctrl+Shift+V` | Copy path(s) / paste |
 | `Ctrl+O` / `Ctrl+X` | Console drawer |
+| `Ctrl+L` | Drawer source: OUTPUT ↔ LOG |
+| `Ctrl+K` | Clear drawer + log |
 | `Ctrl+P` | Command palette |
 | `Alt+T` | External tools |
 | `Ctrl+I` | Inspector |

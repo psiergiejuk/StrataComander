@@ -19,6 +19,7 @@ import apps
 import editor
 import arch
 import clip
+import log
 import mdl
 import nav
 import ops
@@ -677,8 +678,120 @@ fn stest_ui() -> i64 {
     if ui_shell.ui_dock_on() != 1 { ok_x2 = 0 }
     _ut_chk(68, ok_x2)
 
+    # ---- log ring + console view (round: log.core) -------------------------
+    # 81. poziom info zapisuje się dokładnie raz
+    log.log_clear()
+    log.log_set_level(1)
+    log.log_set_view(0)
+    log.log_info("info-one")
+    ok_g1 = 0
+    if log.log_stored() == 1 and log.log_n_i() == 1 { ok_g1 = 1 }
+    _ut_chk(69, ok_g1)
+    # 76. filtr poziomu: debug odrzucony, warn przechodzi
+    ok_g2 = 0
+    if log.log_dbg("dbg-skipped") == 0 { ok_g2 = 1 }
+    if log.log_warn("warn-yes") != 1 { ok_g2 = 0 }
+    if log.log_stored() != 2 or log.log_n_w() != 1 or log.log_n_d() != 0 { ok_g2 = 0 }
+    _ut_chk(70, ok_g2)
+    # 77. pierścień 64 slotów: 70 wpisów -> 64 zapisane, 6 nadpisanych
+    log.log_clear()
+    log.log_set_level(0)
+    for i in 0..70 { log.log_dbg("ring") }
+    ok_g3 = 0
+    if log.log_stored() == 64 and log.log_dropped() == 6 { ok_g3 = 1 }
+    _ut_chk(71, ok_g3)
+    # 78. kolejność: rekord 0 = najstarszy z zapisanych ("ring"), ostatni też
+    ok_g4 = 0
+    if log.log_rec_level(0) == 0 { ok_g4 = 1 }
+    if log.log_rec_len(63) != 4 { ok_g4 = 0 }
+    if _ut_has(log.log_rec_ptr(63), log.log_rec_len(63), "ring") != 1 { ok_g4 = 0 }
+    _ut_chk(72, ok_g4)
+    # 79. zawijanie treści: nowa linia ucina rekord (jedna linia = jeden rekord)
+    log.log_clear()
+    log.log_info("first line\nsecond line")
+    ok_g5 = 0
+    if log.log_rec_len(0) == 10 { ok_g5 = 1 }
+    if _ut_has(log.log_rec_ptr(0), log.log_rec_len(0), "second") == 1 { ok_g5 = 0 }
+    _ut_chk(73, ok_g5)
+    # 80. filtr widoku nie usuwa rekordów, tylko je ukrywa
+    log.log_clear()
+    log.log_set_level(0)
+    log.log_dbg("d1")
+    log.log_info("i1")
+    log.log_warn("w1")
+    log.log_set_view(2)
+    ok_g6 = 0
+    if log.log_stored() == 3 and log.log_visible() == 1 { ok_g6 = 1 }
+    log.log_set_view(0)
+    if log.log_visible() != 3 { ok_g6 = 0 }
+    _ut_chk(74, ok_g6)
+    # 81. log_clear zeruje pierścień i liczniki, ale zostawia poziom
+    log.log_clear()
+    ok_g7 = 0
+    if log.log_stored() == 0 and log.log_dropped() == 0 and log.log_n_i() == 0 { ok_g7 = 1 }
+    if log.log_level() != 0 { ok_g7 = 0 }
+    _ut_chk(75, ok_g7)
+    # 76. konsola w trybie LOG: 64 rekordy w oknie 10 -> ostatnia strona od 54
+    log.log_clear()
+    log.log_set_level(0)
+    for i in 0..64 { log.log_dbg("line") }
+    ui_shell.ui_con_set_src(1)
+    ui_shell.ui_con_scroll_by(0 - 999)
+    log.log_set_view(0)
+    ok_g8 = 0
+    if log.log_visible() == 64 and ui_shell.ui_con_total() == 64 { ok_g8 = 1 }
+    if ui_shell.ui_con_first_visible(10) != 54 { ok_g8 = 0 }
+    _ut_chk(76, ok_g8)
+    # 77. przewinięcie o 54 linie pokazuje początek; większe dalej nie idzie
+    ui_shell.ui_con_scroll_by(54)
+    ok_g9 = 0
+    if ui_shell.ui_con_first_visible(10) == 0 { ok_g9 = 1 }
+    ui_shell.ui_con_scroll_by(500)
+    if ui_shell.ui_con_first_visible(10) != 0 { ok_g9 = 0 }
+    _ut_chk(77, ok_g9)
+    # 78. przełącznik OUTPUT <-> LOG zeruje przewinięcie i zmienia źródło
+    ui_shell.ui_con_scroll_by(20)
+    ok_g10 = 0
+    if ui_shell.ui_con_toggle_src() == 0 { ok_g10 = 1 }
+    if ui_shell.ui_con_scroll() != 0 { ok_g10 = 0 }
+    if ui_shell.ui_con_total() == 64 { ok_g10 = 0 }
+    ui_shell.ui_con_toggle_src()
+    if ui_shell.ui_con_total() != 64 { ok_g10 = 0 }
+    _ut_chk(78, ok_g10)
+    # 79. błąd z warstwy ops trafia do logu jako ERROR, sukces jako INFO
+    log.log_clear()
+    log.log_set_level(1)
+    ops.ops_set_notice("T", "copy failed\n", 1)
+    ok_g11 = 0
+    if log.log_n_e() == 1 and log.log_n_i() == 0 { ok_g11 = 1 }
+    ops.ops_set_notice("T", "copied 3 files\n", 0)
+    if log.log_n_i() != 1 { ok_g11 = 0 }
+    _ut_chk(79, ok_g11)
+    # 80. Ctrl+K czyści OUTPUT i log razem
+    ops.ops_clear_out()
+    log.log_clear()
+    ok_g12 = 0
+    if ops.ops_has_out() == 0 and ops.ops_out_len() == 0 { ok_g12 = 1 }
+    if log.log_stored() != 0 { ok_g12 = 0 }
+    _ut_chk(80, ok_g12)
+
+    # 81. OUTPUT: 30 linii w oknie 8 -> widoczny ogon (linie 22..29), nie początek
+    ops.ops_clear_out()
+    nb = fmt.put_str(_ut_a.ptr, 1024, 0, "out line\n")
+    nb = fmt.finish_cstr(_ut_a.ptr, 1024, nb)
+    for i in 0..30 { ops.ops_append_out(_ut_a.ptr, nb) }
+    ui_shell.ui_con_set_src(0)
+    ok_g13 = 0
+    if ui_shell.ui_con_total() == 30 { ok_g13 = 1 }
+    if ui_shell.ui_con_first_visible(8) != 22 { ok_g13 = 0 }
+    ui_shell.ui_con_scroll_by(4)
+    if ui_shell.ui_con_first_visible(8) != 18 { ok_g13 = 0 }
+    ops.ops_clear_out()
+    if ui_shell.ui_con_total() != 0 { ok_g13 = 0 }
+    _ut_chk(81, ok_g13)
+
     if g_ut_fail == 0 {
-        print("self-test-ui: PASS (tabs + sort + hidden + swap + sync + filter + rename + mkdir + delete-tree + copy + insert + archive-vfs + find + compare + mask + nested + clipboard + right-pane + drives + context-menu + editor-completion + ftp-scp + apps-dock + menu-extras + undo-redo + dock-expand)")
+        print("self-test-ui: PASS (tabs + sort + hidden + swap + sync + filter + rename + mkdir + delete-tree + copy + insert + archive-vfs + find + compare + mask + nested + clipboard + right-pane + drives + context-menu + editor-completion + ftp-scp + apps-dock + menu-extras + undo-redo + dock-expand + log-ring + console-scroll + output-tail)")
         return 0
     }
     print("self-test-ui: FAIL")

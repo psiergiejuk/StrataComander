@@ -19,6 +19,7 @@ import drives
 import editor
 import find
 import keys
+import log
 import mdl
 import mren
 import nav
@@ -110,6 +111,8 @@ fn _act_set_msg(s: []u8, rc: i64) {
 
 @no_alloc
 fn _act_notice(title: []u8, msg: []u8, rc: i64) {
+    if rc != 0 { log.log_err(msg) }
+    if rc == 0 { log.log_info(msg) }
     ops.ops_set_notice(title, msg, rc)
     ui_shell.ui_set_console(1)
     g_act_dirty = 1

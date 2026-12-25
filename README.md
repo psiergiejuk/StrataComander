@@ -2,30 +2,34 @@
 
 A dual-pane native file manager written in **pure STRATA** (zero `libc`, zero GTK/Qt/libwayland), rendering via XRGB8888 software framebuffer directly over **Wayland** (`std.wayland`) with headless PPM export and automated self-tests.
 
-## Layout (`src/`, 22 modules, `11,779` lines)
+## Layout (`src/`, 26 modules, `16,595` lines)
 
 | File | Lines | Responsibility |
 | --- | ---: | --- |
-| `src/ui_shell.core` | 2,367 | Dual-pane UI, tab strip, sortable headers, overlays (modal/progress/help), hit-testing |
-| `src/ops.core` | 1,551 | Shell runner, `strcomander.toml` parsing, tools pane, palette items |
-| `src/act.core` | 1,400 | Action layer — every shortcut, click and menu entry ends up here |
-| `src/vfs.core` | 1,107 | Directory listing, sorting, filtering, selection, metadata |
-| `src/main.core` | 971 | CLI parsing, Wayland lifecycle, event loop, self-test hooks |
-| `src/task.core` | 602 | Planned file operations, progress, conflict resolution |
-| `src/arch.core` | 570 | zip / tar / tar.gz reader, stored-zip writer, extraction |
-| `src/mren.core` | 356 | Multi-Rename engine with live preview |
-| `src/stest.core` | 355 | Engine self-test (28 checks) |
-| `src/find.core` | 295 | Recursive find by name and by content |
-| `src/nav.core` | 260 | Tabs and per-pane directory history |
-| `src/uitest.core` | 259 | End-to-end action self-test (18 checks) |
-| `src/mdl.core` | 241 | Modal engine: prompt / pick-list / confirm |
-| `src/keys.core` | 220 | Keymap profiles (`hybrid`/`mc`/`tc`) and key predicates |
-| `src/editor.core` | 220 | Built-in text viewer/editor |
+| `src/ui_shell.core` | 2,827 | Dual-pane UI, tab strip, sortable headers, overlays (modal/progress/help), hit-testing |
+| `src/act.core` | 1,997 | Action layer — every shortcut, click and menu entry ends up here |
+| `src/ops.core` | 1,894 | Shell runner, `strcomander.toml` parsing, tools pane, palette items |
+| `src/vfs.core` | 1,488 | Directory listing, sorting, filtering, selection, metadata |
+| `src/main.core` | 1,116 | CLI parsing, Wayland lifecycle, event loop, self-test hooks |
+| `src/uitest.core` | 800 | End-to-end action self-test (75 checks) |
+| `src/remote.core` | 794 | Remote VFS: native FTP (PASV) and SSH/SCP |
+| `src/editor.core` | 637 | Built-in text viewer/editor |
+| `src/task.core` | 608 | Planned file operations, progress, conflict resolution |
+| `src/arch.core` | 546 | zip / tar / tar.gz reader, stored-zip writer, extraction |
+| `src/apps.core` | 467 | App dock: config, icons, command expansion (`%f`/`%p`/`%d`) |
 | `src/img_view.core` | 372 | Native image preview (PNG/JPEG/GIF/BMP/PPM/TGA) |
+| `src/mren.core` | 356 | Multi-Rename engine with live preview |
+| `src/stest.core` | 356 | Engine self-test (28 checks) |
+| `src/drives.core` | 321 | Drive / mount-point scanner for the Alt+F1 / Alt+F2 switcher |
+| `src/find.core` | 295 | Recursive find by name and by content |
+| `src/mdl.core` | 272 | Modal engine: prompt / pick-list / confirm |
+| `src/nav.core` | 260 | Tabs and per-pane directory history |
+| `src/keys.core` | 233 | Keymap profiles (`hybrid`/`mc`/`tc`) and key predicates |
+| `src/log.core` | 224 | Structured log: 4 levels, 64-slot ring, per-level counters, console view |
 | `src/cmpr.core` | 207 | Directory compare and file diff |
+| `src/clip.core` | 169 | Clipboard buffer + Wayland publish/paste |
 | `src/fb.core` | 158 | XRGB8888 framebuffer drawing primitives |
 | `src/icons.core` | 146 | `.rodata` nibble-packed bitmap icons |
-| `src/clip.core` | 169 | Clipboard buffer + Wayland publish/paste |
 | `src/theme.core` | 41 | Palette and theme colors |
 | `src/font8x16.core` | 11 | Embedded 8×16 bitmap font wrapper |
 
@@ -130,6 +134,77 @@ job summary and will start producing artifacts by themselves the moment the tool
 missing lowering — without anyone editing the workflow. The `package` job always runs and produces
 a **universal bundle** (`strata-comander-<rev>-universal.tar.gz` + `.zip` + `SHA256SUMS`) holding
 every binary that the run actually managed to build.
+
+## Log & console (`Ctrl+O` / `Ctrl+L` / `Ctrl+K`)
+
+The drawer under the panels has **two sources**, switched with `Ctrl+L`:
+
+* **OUTPUT** — the raw, multi-line result of the last operation (copy/delete/archive
+  summary, command output, error text). Unchanged behaviour, plus a **tail anchor**:
+  when the output is longer than the drawer, the newest lines are the visible ones
+  (before this change the drawing started at line 1, so the end of a long listing was
+  simply cut off).
+* **LOG** — `src/log.core`: a structured flight recorder, `64` slots × `160 B`
+  (`level` + relative `ms` + length + `136 B` text). Levels `0=debug 1=info 2=warn
+  3=error` (`4=off`), per-level counters in the header (`D0 I26 W1 E1`), and a `drop N`
+  counter so a full ring is visible instead of silent. One record = one console line
+  (a message is cut at its first newline), `[D]/[I]/[W]/[E]` tags are colour-coded.
+
+Producers: `ops._set_out_msg` (every operation result — `rc != 0` becomes `error`,
+otherwise `info`), `act._act_notice` (every user-visible notice), the five Wayland
+startup failure paths in `main.core`, plus a startup line. Nothing else in the app
+printed to stdout, which is why the ring — not the terminal — is the sink.
+
+Controls: `Ctrl+L` switches OUTPUT ↔ LOG (and opens the drawer), `Ctrl+K` clears both,
+mouse wheel over the drawer scrolls (the header shows `up N` when scrolled back),
+`Ctrl+O` / `Ctrl+X` still toggles the whole drawer.
+
+Measured cost of this round:
+
+| Metric | Before | After |
+| --- | ---: | ---: |
+| Binary on `origin/main` (`c75bc5c`) | 901,716 B | **923,953 B** (+22,237 B, +2.47 %) |
+| Functions (`strata check`) | 1,605 | **1,660** (+55) |
+| Static RAM for the ring | — | 10,240 B (`64 × 160`) |
+| `--self-test-ui` checks | 62 | **75** (+13: ring wrap, level/view filters, tail anchor, scrolling) |
+
+Per-frame cost of the panel was measured as a wash: the OUTPUT line count is cached
+in `ops.ops_out_lines()` and recomputed only when the buffer length changes, so a
+frame does no scanning at all; the whole-process render measurement (start + frame +
+2.7 MB PPM write) differs by ≤ 2 ms between a 30-line and a full 16 KiB drawer, i.e.
+inside the noise of that measurement.
+
+`--log-dump` prints the whole ring to stdout, oldest record first, so a headless run is
+inspectable without a display:
+
+```bash
+$ ./build/strata-comander --self-test-ops --left /tmp/l --right /tmp/r --select demo.txt --log-dump
+self-test-ops: PASS (mkdir + copy + delete)
+--- log ring ---
+[I] Created directory: new_dir
+[I] Copied file: 6 bytes
+[I] Deleted selected entry.
+--- end of log ---
+records: 3
+dropped: 0
+
+# same fixture, read-only target -> failure path
+[E] mkdir failed (directory may already exist or permission denied)
+[E] Copy failed: cannot create destination file (permission denied?).
+[E] Delete failed (directories must be empty).
+
+# --log-level 3 keeps errors only; --log-fill 100 --log-level 0 wraps the ring
+records: 64
+dropped: 37
+```
+
+CLI flags added for scripted/visual checks: `--console`, `--console-log`,
+`--log-level N` (0..4), `--log-dump`. The render fixtures `--log-fill N`,
+`--out-fill N` and `--con-scroll N` exist only to produce deterministic screenshots.
+
+Note: the copy paths (`_ops_set_copy_ok_msg`, `_ops_set_copy_dir_ok_msg`) write the
+OUTPUT buffer directly with `fmt`, so they bypassed the log at first; they now emit an
+`info` record too — that is why a plain mkdir/copy/delete run shows three records.
 
 ## Headless Rendering & Self-Tests
 

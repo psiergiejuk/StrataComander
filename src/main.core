@@ -6,6 +6,7 @@
 
 import std.arena
 import std.atomic
+import std.fmt
 import std.fs
 import std.sys
 import std.time
@@ -15,6 +16,7 @@ import apps
 import editor
 import fb
 import img_view
+import log
 import ops
 import stest
 import theme
@@ -63,10 +65,14 @@ fn _run_wayland_loop(w: i64, h: i64) -> i64 {
     if fd >= 0 { clip.clip_set_fd(fd) }
     if fd < 0 {
         match fd {
-            case -1 { print("strata-comander: WAYLAND_DISPLAY not available (use --dump-ppm out.ppm for headless render)") }
-            case -2 { print("strata-comander: Wayland compositor closed connection during sync") }
-            case -3 { print("strata-comander: missing required Wayland globals (wl_compositor, wl_shm, xdg_wm_base)") }
-            case -4 { print("strata-comander: create_shm_fd failed") }
+            case -1 { print("strata-comander: WAYLAND_DISPLAY not available (use --dump-ppm out.ppm for headless render)")
+                     log.log_err("Wayland: WAYLAND_DISPLAY not available") }
+            case -2 { print("strata-comander: Wayland compositor closed connection during sync")
+                     log.log_err("Wayland: closed during sync") }
+            case -3 { print("strata-comander: missing required Wayland globals (wl_compositor, wl_shm, xdg_wm_base)")
+                     log.log_err("Wayland: missing globals") }
+            case -4 { print("strata-comander: create_shm_fd failed")
+                     log.log_err("Wayland: create_shm_fd failed") }
             else { print("strata-comander: Wayland compositor closed connection before xdg_surface.configure") }
         }
         return 1
@@ -309,6 +315,17 @@ fn _run_wayland_loop(w: i64, h: i64) -> i64 {
                     con_on = ui_shell.ui_get_state(4)
                     ui_shell.ui_set_console(1 - con_on)
                     dirty = 1
+                } else if ctrl == 1 and kc == 38 {
+                    # Ctrl+L: console source OUTPUT <-> LOG
+                    ui_shell.ui_con_toggle_src()
+                    ui_shell.ui_set_console(1)
+                    dirty = 1
+                } else if ctrl == 1 and kc == 37 {
+                    # Ctrl+K: clear the log ring and the OUTPUT pane
+                    log.log_clear()
+                    ops.ops_clear_out()
+                    ui_shell.ui_con_scroll_by(0 - 4096)
+                    dirty = 1
                 } else if kc == 61 {
                     # F3 / Alt+F3: Quick-View / Image Preview in opposite pane
                     ui_shell.ui_toggle_inspector()
@@ -464,7 +481,10 @@ fn _run_wayland_loop(w: i64, h: i64) -> i64 {
             if av != 0 {
                 ins_w = ui_shell.ui_get_state(1)
                 p_w = ui_shell.ui_get_state(0)
-                if ins_w == 1 and (ui_shell.ui_point_in_qv(wayland.mouse_x(), wayland.mouse_y()) == 1 or ui_shell.ui_qv_focus() == 1) {
+                if ui_shell.ui_con_hit(wayland.mouse_x(), wayland.mouse_y()) == 1 {
+                    ui_shell.ui_con_scroll_by(0 - step_d)
+                    dirty = 1
+                } else if ins_w == 1 and (ui_shell.ui_point_in_qv(wayland.mouse_x(), wayland.mouse_y()) == 1 or ui_shell.ui_qv_focus() == 1) {
                     ui_shell.ui_qv_scroll_lines(step_d)
                     dirty = 1
                 } else {
@@ -520,7 +540,41 @@ left_idx = -1
 right_idx = -1
 sel_idx = -1
 show_ins = -1
+buf _lf_msg[48]
+buf _ld_tag[8]
+var g_log_dump = 0
+
+/// Prints the whole log ring to stdout, oldest record first (`--log-dump`).
+fn _log_dump() {
+    if g_log_dump == 0 { return }
+    print("--- log ring ---")
+    for i in 0..log.log_stored() {
+        lv = log.log_rec_level(i)
+        tag = "[D] "
+        if lv == 3 { tag = "[E] " }
+        if lv == 2 { tag = "[W] " }
+        if lv == 1 { tag = "[I] " }
+        n = fmt.put_str(_ld_tag.ptr, 8, 0, tag)
+        n = fmt.finish_cstr(_ld_tag.ptr, 8, n)
+        sys.write(1, _ld_tag.ptr, n)
+        sys.write(1, log.log_rec_ptr(i), log.log_rec_len(i))
+        print("")
+    }
+    print("--- end of log ---")
+    print("records: ")
+    print(log.log_stored())
+    print("dropped: ")
+    print(log.log_dropped())
+}
+
 show_pal = 0
+open_console = 0
+console_log = 0
+log_lvl_arg = 1
+log_fill = 0
+out_fill = 0
+con_scroll_arg = 0
+startup_logged = 0
 open_edit = 0
 open_edit_side = 0
 open_tools = 0
@@ -588,6 +642,29 @@ loop ai < ac {
         self_test_ui = 1
     } else if _eq_arg(a, "--palette") == 1 {
         show_pal = 1
+    } else if _eq_arg(a, "--console") == 1 {
+        open_console = 1
+    } else if _eq_arg(a, "--console-log") == 1 {
+        open_console = 1
+        console_log = 1
+    } else if _eq_arg(a, "--out-fill") == 1 and ai + 1 < ac {
+        ai += 1
+        av = os.argv(ai)
+        out_fill = _parse_int_arg(av)
+    } else if _eq_arg(a, "--log-dump") == 1 {
+        g_log_dump = 1
+    } else if _eq_arg(a, "--log-fill") == 1 and ai + 1 < ac {
+        ai += 1
+        av = os.argv(ai)
+        log_fill = _parse_int_arg(av)
+    } else if _eq_arg(a, "--con-scroll") == 1 and ai + 1 < ac {
+        ai += 1
+        av = os.argv(ai)
+        con_scroll_arg = _parse_int_arg(av)
+    } else if _eq_arg(a, "--log-level") == 1 and ai + 1 < ac {
+        ai += 1
+        av = os.argv(ai)
+        log_lvl_arg = _parse_int_arg(av)
     } else if _eq_arg(a, "--edit") == 1 {
         open_edit = 1
     } else if _eq_arg(a, "--edit-side") == 1 {
@@ -644,6 +721,38 @@ if show_ins < 0 {
     show_ins = 0
 }
 ui_shell.ui_set_state(0, show_ins, show_pal)
+log.log_set_level(log_lvl_arg)
+if console_log == 1 { ui_shell.ui_con_set_src(1) }
+if open_console == 1 { ui_shell.ui_set_console(1) }
+if self_test_ui == 0 and self_test_r45 == 0 and self_test_ops == 0 and self_test_mouse == 0 and self_test_r44 == 0 {
+    if startup_logged == 0 {
+        startup_logged = 1
+        log.log_info("strata-comander start")
+    }
+}
+if log_fill > 0 {
+    for i in 0..log_fill {
+        n = fmt.put_str(_lf_msg.ptr, 48, 0, "fixture line ")
+        n = fmt.put_i64(_lf_msg.ptr, 48, n, i)
+        n = fmt.finish_cstr(_lf_msg.ptr, 48, n)
+        if i == 5 { log.log_warn_ptr(_lf_msg.ptr, n) }
+        else if i == 9 { log.log_err_ptr(_lf_msg.ptr, n) }
+        else if i % 3 == 0 { log.log_dbg_ptr(_lf_msg.ptr, n) }
+        else { log.log_info_ptr(_lf_msg.ptr, n) }
+    }
+}
+if out_fill > 0 {
+    n = 0
+    for i in 0..out_fill {
+        n = fmt.put_str(_lf_msg.ptr, 48, 0, "output line ")
+        n = fmt.put_i64(_lf_msg.ptr, 48, n, i)
+        n = fmt.put_byte(_lf_msg.ptr, 48, n, 10)
+        n = fmt.finish_cstr(_lf_msg.ptr, 48, n)
+        n = ops.ops_append_out(_lf_msg.ptr, n)
+    }
+    ui_shell.ui_set_console(1)
+}
+if con_scroll_arg > 0 { ui_shell.ui_con_scroll_by(con_scroll_arg) }
 ui_shell.ui_set_hover(hover_x, hover_y)
 ops.ops_load_config()
 
@@ -672,9 +781,11 @@ if self_test_ops == 1 {
     r_rm = ops.ops_do_pane_op(8, 1, 0)
     if r_mk == 0 and r_cp == 0 and r_rm == 0 {
         print("self-test-ops: PASS (mkdir + copy + delete)")
+        _log_dump()
         exit(0)
     }
     print("self-test-ops: FAIL")
+    _log_dump()
     exit(1)
 }
 
@@ -1020,6 +1131,7 @@ if dump_ppm == 1 {
     ui_shell.render_frame()
     dp = os.argv(dump_idx)
     rc = fb.fb_save_ppm_str(dp)
+    _log_dump()
     if rc != 0 {
         print("strata-comander: failed to write PPM")
         exit(1)
@@ -1028,6 +1140,7 @@ if dump_ppm == 1 {
 }
 
 rc = _run_wayland_loop(fb.fb_w(), fb.fb_h())
+_log_dump()
 
 if printwd_idx >= 0 {
     _write_pwd_file(os.argv(printwd_idx))

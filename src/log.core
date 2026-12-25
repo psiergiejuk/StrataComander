@@ -1,0 +1,224 @@
+//! Structured, allocation-free log for StrataCommander.
+//!
+//! Four levels (`0=debug 1=info 2=warn 3=error`, `4=off`), a 64-slot flight
+//! recorder ring (160 B per slot: level + relative ms + length + 136 B message),
+//! per-level counters and a drop counter so a full ring is visible instead of
+//! silent.  The in-app console (`Ctrl+L`) renders this ring tail-first; the
+//! `OUTPUT` pane next to it keeps the raw result of the last operation.
+//!
+//! Everything lives in static storage: no heap, no libc, no allocation.
+//! `log.core` is a leaf module (imports only `std.arena`, `std.sys`, `std.time`),
+//! so `ops`, `act`, `ui_shell` and `main` can all depend on it without a cycle.
+
+import std.arena
+import std.sys
+import std.time
+
+const LOG_CAP = 64
+const LOG_SLOT = 160
+const LOG_MSG_MAX = 136
+
+buf _log_ring[10240]
+var g_log_lvl = 1
+var g_log_view = 0
+var g_log_head
+var g_log_cnt
+var g_log_drop
+var g_log_nd
+var g_log_ni
+var g_log_nw
+var g_log_ne
+var g_log_t0
+var g_log_t0_set
+
+@no_alloc fn _log_base() -> i64 = _log_ring.ptr
+
+// ---------------------------------------------------------------------------
+// Level / view filters
+// ---------------------------------------------------------------------------
+
+/// Minimum level that is recorded (0..3), `4` disables recording entirely.
+fn log_set_level(l: i64) -> i64 {
+    if l < 0 { l = 0 }
+    if l > 4 { l = 4 }
+    g_log_lvl = l
+    return g_log_lvl
+}
+
+@no_alloc fn log_level() -> i64 = g_log_lvl
+
+/// Minimum level the console shows; records below it stay readable in the ring
+/// but are skipped when drawing.
+fn log_set_view(l: i64) -> i64 {
+    if l < 0 { l = 0 }
+    if l > 3 { l = 3 }
+    g_log_view = l
+    return g_log_view
+}
+
+@no_alloc fn log_view() -> i64 = g_log_view
+
+@no_alloc fn log_enabled(l: i64) -> i64 {
+    if g_log_lvl >= 4 { return 0 }
+    if l < g_log_lvl { return 0 }
+    return 1
+}
+
+// ---------------------------------------------------------------------------
+// Ring
+// ---------------------------------------------------------------------------
+
+@no_alloc
+fn _slot_off(i: i64) -> i64 = i * LOG_SLOT
+
+@no_alloc
+fn _set_level_byte(i: i64, l: i64) {
+    arena.wr8(_log_base() + _slot_off(i) + 0, l)
+}
+
+@no_alloc
+fn _set_ts(i: i64, ts: i64) {
+    arena.wr8(_log_base() + _slot_off(i) + 8, ts)
+}
+
+@no_alloc
+fn _set_len(i: i64, n: i64) {
+    arena.wr8(_log_base() + _slot_off(i) + 16, n)
+}
+
+@no_alloc
+fn _set_bytes_ptr(i: i64, src: i64, n: i64) {
+    bp = _log_base() + _slot_off(i) + 24
+    for k in 0..n { arena.wr8(bp + k, arena.rd8(src + k)) }
+}
+
+@no_alloc
+fn _now_ms() -> i64 {
+    t = time.monotonic_ms()
+    if g_log_t0_set == 0 {
+        g_log_t0 = t
+        g_log_t0_set = 1
+    }
+    return t - g_log_t0
+}
+
+/// Core emit: records `msg` (clamped to 136 B) at level `l` if the level filter
+/// allows it, bumps the per-level counter and returns 1, else returns 0.
+/// One record = one console line, so a message is cut at its first newline.
+@no_alloc
+fn _first_nl(s: []u8, n: i64) -> i64 {
+    i = 0
+    loop i < n {
+        if s[i] == 10 { return i }
+        i += 1
+    }
+    return n
+}
+
+/// Emit from a raw pointer, so callers can log formatted buffers of any length.
+@no_alloc
+fn log_put_ptr(l: i64, ptr: i64, len: i64) -> i64 {
+    if log_enabled(l) == 0 { return 0 }
+    n = len
+    if n < 0 { n = 0 }
+    k = 0
+    loop k < n {
+        if arena.rd8(ptr + k) == 10 { n = k }
+        else { k += 1 }
+    }
+    if n > LOG_MSG_MAX { n = LOG_MSG_MAX }
+    i = g_log_head
+    if g_log_cnt >= LOG_CAP { g_log_drop += 1 }
+    _set_level_byte(i, l)
+    _set_ts(i, _now_ms())
+    _set_len(i, n)
+    _set_bytes_ptr(i, ptr, n)
+    g_log_head = i + 1
+    if g_log_head >= LOG_CAP { g_log_head = 0 }
+    if g_log_cnt < LOG_CAP { g_log_cnt += 1 }
+    if l == 0 { g_log_nd += 1 }
+    if l == 1 { g_log_ni += 1 }
+    if l == 2 { g_log_nw += 1 }
+    if l == 3 { g_log_ne += 1 }
+    return 1
+}
+
+@no_alloc fn log_dbg_ptr(ptr: i64, n: i64) -> i64 = log_put_ptr(0, ptr, n)
+@no_alloc fn log_info_ptr(ptr: i64, n: i64) -> i64 = log_put_ptr(1, ptr, n)
+@no_alloc fn log_warn_ptr(ptr: i64, n: i64) -> i64 = log_put_ptr(2, ptr, n)
+@no_alloc fn log_err_ptr(ptr: i64, n: i64) -> i64 = log_put_ptr(3, ptr, n)
+
+@no_alloc fn log_put(l: i64, msg: []u8) -> i64 = log_put_ptr(l, sys.slice_ptr(msg), msg.len)
+@no_alloc fn log_dbg(msg: []u8) -> i64 = log_put(0, msg)
+@no_alloc fn log_info(msg: []u8) -> i64 = log_put(1, msg)
+@no_alloc fn log_warn(msg: []u8) -> i64 = log_put(2, msg)
+@no_alloc fn log_err(msg: []u8) -> i64 = log_put(3, msg)
+
+/// Resets the ring and the counters; the level and view filters stay as they are.
+fn log_clear() -> i64 {
+    for i in 0..LOG_CAP { _set_len(i, 0) }
+    g_log_head = 0
+    g_log_cnt = 0
+    g_log_drop = 0
+    g_log_nd = 0
+    g_log_ni = 0
+    g_log_nw = 0
+    g_log_ne = 0
+    return 0
+}
+
+// ---------------------------------------------------------------------------
+// Queries used by the console panel
+// ---------------------------------------------------------------------------
+
+@no_alloc fn log_cap() -> i64 = LOG_CAP
+@no_alloc fn log_stored() -> i64 = g_log_cnt
+@no_alloc fn log_dropped() -> i64 = g_log_drop
+@no_alloc fn log_n_d() -> i64 = g_log_nd
+@no_alloc fn log_n_i() -> i64 = g_log_ni
+@no_alloc fn log_n_w() -> i64 = g_log_nw
+@no_alloc fn log_n_e() -> i64 = g_log_ne
+
+/// Logical record index (0 = oldest still stored) -> physical ring slot.
+@no_alloc
+fn _phys(idx: i64) -> i64 {
+    oldest = g_log_head - g_log_cnt
+    if oldest < 0 { oldest += LOG_CAP }
+    p = oldest + idx
+    if p >= LOG_CAP { p -= LOG_CAP }
+    return p
+}
+
+@no_alloc
+fn log_rec_level(idx: i64) -> i64 {
+    if idx < 0 or idx >= g_log_cnt { return -1 }
+    return arena.rd8(_log_base() + _slot_off(_phys(idx)) + 0)
+}
+
+@no_alloc
+fn log_rec_ts(idx: i64) -> i64 {
+    if idx < 0 or idx >= g_log_cnt { return -1 }
+    return arena.rd8(_log_base() + _slot_off(_phys(idx)) + 8)
+}
+
+@no_alloc
+fn log_rec_len(idx: i64) -> i64 {
+    if idx < 0 or idx >= g_log_cnt { return 0 }
+    return arena.rd8(_log_base() + _slot_off(_phys(idx)) + 16)
+}
+
+@no_alloc
+fn log_rec_ptr(idx: i64) -> i64 {
+    if idx < 0 or idx >= g_log_cnt { return _log_base() }
+    return _log_base() + _slot_off(_phys(idx)) + 24
+}
+
+/// Number of stored records at or above the view filter — the console's line count.
+@no_alloc
+fn log_visible() -> i64 {
+    n = 0
+    for i in 0..g_log_cnt {
+        if arena.rd8(_log_base() + _slot_off(_phys(i)) + 0) >= g_log_view { n += 1 }
+    }
+    return n
+}

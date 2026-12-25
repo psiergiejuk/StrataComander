@@ -14,6 +14,7 @@ import editor
 import fb
 import icons
 import img_view
+import log
 import mdl
 import nav
 import ops
@@ -24,6 +25,7 @@ import vfs
 buf _ui_hex[16]
 buf _ui_hits[24576]
 var g_ui_hex_init, g_active_pane, g_show_inspector, g_show_palette, g_view_mode, g_show_console, g_editor_side: i64
+var g_con_src, g_con_scroll, g_con_vy, g_con_vh, g_con_vsc, g_con_vx, g_con_vw: i64
 var g_qv_focus, g_qv_vis_rows, g_qv_x0, g_qv_y0, g_qv_x1, g_qv_y1: i64
 var g_show_help, g_req_act, g_req_arg: i64
 
@@ -1475,6 +1477,87 @@ fn _draw_proc_bar(x: i64, y: i64, w: i64, h: i64, sc: i64) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Console panel: OUTPUT (raw result of the last operation) / LOG (log ring).
+// Both views are tail-anchored, so the newest line is always the visible one.
+// ---------------------------------------------------------------------------
+
+/// Index of the first visible line for a `total`-line buffer scrolled up by
+/// `scroll` lines in a `rows`-line window.  Pure function: the self-tests call it.
+fn _con_first(total: i64, rows: i64, scroll: i64) -> i64 {
+    if rows < 1 { rows = 1 }
+    maxs = total - rows
+    if maxs < 0 { maxs = 0 }
+    if scroll > maxs { scroll = maxs }
+    if scroll < 0 { scroll = 0 }
+    f = maxs - scroll
+    if f < 0 { f = 0 }
+    return f
+}
+
+/// Effective scroll after clamping (what the panel actually shows).
+fn _con_scroll_clamped(total: i64, rows: i64) -> i64 {
+    maxs = total - rows
+    if maxs < 0 { maxs = 0 }
+    if g_con_scroll > maxs { return maxs }
+    if g_con_scroll < 0 { return 0 }
+    return g_con_scroll
+}
+
+/// Line count of the raw OUTPUT buffer (trailing newline does not add a line).
+@no_alloc
+fn _con_out_lines() -> i64 = ops.ops_out_lines()
+
+@no_alloc fn ui_con_src() -> i64 = g_con_src
+@no_alloc fn ui_con_scroll() -> i64 = g_con_scroll
+@no_alloc fn ui_con_visible() -> i64 = g_show_console
+@no_alloc fn ui_con_rows() -> i64 = g_con_vh
+
+/// Is the pointer inside the console body (the area that scrolls)?
+fn ui_con_hit(mx: i64, my: i64) -> i64 {
+    if g_show_console == 0 { return 0 }
+    if g_con_vw <= 0 { return 0 }
+    if mx < g_con_vx or mx >= g_con_vx + g_con_vw { return 0 }
+    if my < g_con_vy or my >= g_con_vy + g_con_vh * 18 * g_con_vsc { return 0 }
+    return 1
+}
+
+fn ui_con_set_src(v: i64) -> i64 {
+    if v != 0 { g_con_src = 1 } else { g_con_src = 0 }
+    g_con_scroll = 0
+    return g_con_src
+}
+
+fn ui_con_toggle_src() -> i64 {
+    g_con_src = 1 - g_con_src
+    g_con_scroll = 0
+    return g_con_src
+}
+
+/// Positive `dy` scrolls towards older lines (mouse wheel up).
+fn ui_con_scroll_by(dy: i64) -> i64 {
+    g_con_scroll += dy
+    if g_con_scroll < 0 { g_con_scroll = 0 }
+    if g_con_scroll > 4096 { g_con_scroll = 4096 }
+    return g_con_scroll
+}
+
+/// Total line count of the view that is currently drawn.
+fn ui_con_total() -> i64 {
+    if g_con_src == 1 { return log.log_visible() }
+    return _con_out_lines()
+}
+
+/// Self-test hook: index of the first visible line for the current view.
+fn ui_con_first_visible(rows: i64) -> i64 = _con_first(ui_con_total(), rows, g_con_scroll)
+
+fn ui_con_level_color(l: i64) -> i64 {
+    if l == 3 { return theme.c_err() }
+    if l == 2 { return theme.c_warn() }
+    if l == 1 { return theme.c_text() }
+    return theme.c_text_muted()
+}
+
 @no_alloc
 fn _draw_console_panel(x: i64, y: i64, w: i64, h: i64, sc: i64) {
     fb.fb_box(x, y, w, h, theme.c_panel(), theme.c_border_active())
@@ -1487,29 +1570,107 @@ fn _draw_console_panel(x: i64, y: i64, w: i64, h: i64, sc: i64) {
     badge = "EXIT 0"
     if rc != 0 { tc = theme.c_err() }
     if rc != 0 { badge = "ERR" }
-    tx = fb.fb_draw_str(x + pad, y + (hdr_h - 16 * sc) / 2, "OUTPUT: ", theme.c_accent(), sc)
-    fb.fb_draw_mem(tx, y + (hdr_h - 16 * sc) / 2, ops.ops_title_ptr(), ops.ops_title_len(), theme.c_text(), sc)
+    hdr = "OUTPUT: "
+    if g_con_src == 1 { hdr = "LOG: " }
+    tx = fb.fb_draw_str(x + pad, y + (hdr_h - 16 * sc) / 2, hdr, theme.c_accent(), sc)
+    if g_con_src == 1 {
+        tx = fb.fb_draw_str(tx, y + (hdr_h - 16 * sc) / 2, "D", theme.c_text_muted(), sc)
+        tx = fb.fb_draw_i64(tx + 2 * sc, y + (hdr_h - 16 * sc) / 2, log.log_n_d(), theme.c_text_muted(), sc)
+        tx = fb.fb_draw_str(tx + 10 * sc, y + (hdr_h - 16 * sc) / 2, "I", theme.c_text(), sc)
+        tx = fb.fb_draw_i64(tx + 2 * sc, y + (hdr_h - 16 * sc) / 2, log.log_n_i(), theme.c_text(), sc)
+        tx = fb.fb_draw_str(tx + 10 * sc, y + (hdr_h - 16 * sc) / 2, "W", theme.c_warn(), sc)
+        tx = fb.fb_draw_i64(tx + 2 * sc, y + (hdr_h - 16 * sc) / 2, log.log_n_w(), theme.c_warn(), sc)
+        tx = fb.fb_draw_str(tx + 10 * sc, y + (hdr_h - 16 * sc) / 2, "E", theme.c_err(), sc)
+        tx = fb.fb_draw_i64(tx + 2 * sc, y + (hdr_h - 16 * sc) / 2, log.log_n_e(), theme.c_err(), sc)
+        if log.log_dropped() > 0 {
+            tx = fb.fb_draw_str(tx + 12 * sc, y + (hdr_h - 16 * sc) / 2, "drop", theme.c_text_muted(), sc)
+            fb.fb_draw_i64(tx + 4 * sc, y + (hdr_h - 16 * sc) / 2, log.log_dropped(), theme.c_text_muted(), sc)
+        }
+    } else {
+        fb.fb_draw_mem(tx, y + (hdr_h - 16 * sc) / 2, ops.ops_title_ptr(), ops.ops_title_len(), theme.c_text(), sc)
+    }
+    tot = ui_con_total()
+    rows = (h - hdr_h - 8 * sc) / (18 * sc)
+    if rows < 1 { rows = 1 }
+    g_con_vh = rows
+    g_con_vy = y + hdr_h
+    g_con_vx = x
+    g_con_vw = w
+    g_con_vsc = sc
+    scr = _con_scroll_clamped(tot, rows)
+    if g_con_scroll != scr { g_con_scroll = scr }
     bx = x + w - 128 * sc
-    _draw_pill(bx, y + 3 * sc, hdr_h - 6 * sc, badge, theme.c_key_bg(), tc, theme.c_border(), sc)
+    if g_con_src == 0 {
+        _draw_pill(bx, y + 3 * sc, hdr_h - 6 * sc, badge, theme.c_key_bg(), tc, theme.c_border(), sc)
+    } else {
+        _draw_pill(bx, y + 3 * sc, hdr_h - 6 * sc, "RING", theme.c_key_bg(), theme.c_accent(), theme.c_border(), sc)
+    }
     _draw_pill_hit(x + w - 40 * sc, y + 3 * sc, hdr_h - 6 * sc, "X", theme.c_key_bg(), theme.c_text_dim(), theme.c_border(), sc, 40, 0)
     fb.fb_hline(x + 1, y + hdr_h, w - 2, theme.c_border())
 
-    op = ops.ops_out_ptr()
-    olen = ops.ops_out_len()
     cy = y + hdr_h + 6 * sc
     lh = 18 * sc
-    i = 0
-    loop i < olen and cy + lh <= y + h - 4 * sc {
-        ls = i
-        loop i < olen and arena.rd8(op + i) != 10 { i += 1 }
-        ll = i - ls
-        if ll > 0 and arena.rd8(op + ls + ll - 1) == 13 { ll -= 1 }
-        fb.fb_draw_mem(x + pad, cy, op + ls, ll, theme.c_text(), sc)
-        cy += lh
-        if i < olen and arena.rd8(op + i) == 10 { i += 1 }
+    bottom = y + h - 4 * sc
+    if g_con_src == 1 {
+        first = _con_first(tot, rows, g_con_scroll)
+        drawn = 0
+        k = 0
+        for r in 0..log.log_stored() {
+            lv = log.log_rec_level(r)
+            if lv >= log.log_view() {
+                if k >= first and cy + lh <= bottom {
+                    tagp = fb.fb_draw_str(x + pad, cy, "[", theme.c_text_muted(), sc)
+                    if lv == 3 { tagp = fb.fb_draw_str(tagp, cy, "E", theme.c_err(), sc) }
+                    if lv == 2 { tagp = fb.fb_draw_str(tagp, cy, "W", theme.c_warn(), sc) }
+                    if lv == 1 { tagp = fb.fb_draw_str(tagp, cy, "I", theme.c_text(), sc) }
+                    if lv == 0 { tagp = fb.fb_draw_str(tagp, cy, "D", theme.c_text_muted(), sc) }
+                    tagp = fb.fb_draw_str(tagp, cy, "]", theme.c_text_muted(), sc)
+                    fb.fb_draw_mem(tagp + 6 * sc, cy, log.log_rec_ptr(r), log.log_rec_len(r), ui_con_level_color(lv), sc)
+                    cy += lh
+                    drawn += 1
+                }
+                k += 1
+            }
+        }
+        if drawn == 0 {
+            fb.fb_draw_str(x + pad, y + hdr_h + 6 * sc, "(no records at this level)", theme.c_text_muted(), sc)
+        }
+    } else {
+        op = ops.ops_out_ptr()
+        olen = ops.ops_out_len()
+        first = _con_first(tot, rows, g_con_scroll)
+        ln = 0
+        i = 0
+        loop i < olen and cy + lh <= bottom {
+            ls = i
+            loop i < olen and arena.rd8(op + i) != 10 { i += 1 }
+            ll = i - ls
+            if ll > 0 and arena.rd8(op + ls + ll - 1) == 13 { ll -= 1 }
+            if ln >= first {
+                fb.fb_draw_mem(x + pad, cy, op + ls, ll, theme.c_text(), sc)
+                cy += lh
+            }
+            ln += 1
+            if i < olen and arena.rd8(op + i) == 10 { i += 1 }
+        }
+    }
+    if tot > rows {
+        hw = 300 * sc
+        if hw > w / 2 { hw = w / 2 }
+        hx = fb.fb_draw_str(x + w - 128 * sc - hw, y + (hdr_h - 16 * sc) / 2, "Ctrl+L", theme.c_accent(), sc)
+        hx = fb.fb_draw_str(hx + 6 * sc, y + (hdr_h - 16 * sc) / 2, "log", theme.c_text_muted(), sc)
+        hx = fb.fb_draw_str(hx + 10 * sc, y + (hdr_h - 16 * sc) / 2, "Ctrl+K", theme.c_accent(), sc)
+        hx = fb.fb_draw_str(hx + 6 * sc, y + (hdr_h - 16 * sc) / 2, "clear", theme.c_text_muted(), sc)
+        hx = fb.fb_draw_str(hx + 10 * sc, y + (hdr_h - 16 * sc) / 2, "lines", theme.c_text_muted(), sc)
+        hx = fb.fb_draw_i64(hx + 6 * sc, y + (hdr_h - 16 * sc) / 2, tot, theme.c_text_dim(), sc)
+        if scr > 0 {
+            hx = fb.fb_draw_str(hx + 8 * sc, y + (hdr_h - 16 * sc) / 2, "up", theme.c_warn(), sc)
+            fb.fb_draw_i64(hx + 6 * sc, y + (hdr_h - 16 * sc) / 2, scr, theme.c_warn(), sc)
+        }
     }
     fb.fb_clip_reset()
 }
+
 
 @no_alloc
 fn _draw_editor_view(x: i64, y: i64, w: i64, h: i64, sc: i64) {
@@ -2209,7 +2370,10 @@ fn render_frame() -> i64 {
         cmd_h = 28 * sc
         con_h = 0
         show_con = 0
-        if g_show_console == 1 and ops.ops_has_out() == 1 {
+        con_has = 0
+        if ops.ops_has_out() == 1 { con_has = 1 }
+        if g_con_src == 1 and log.log_stored() > 0 { con_has = 1 }
+        if g_show_console == 1 and con_has == 1 {
             show_con = 1
             con_h = 190 * sc
             if con_h > wh / 3 { con_h = wh / 3 }

@@ -6,6 +6,7 @@ import std.arena
 import std.atomic
 import std.file
 import std.fmt
+import log
 import std.fs
 import std.json_scan
 import std.mem
@@ -54,6 +55,7 @@ buf _ops_exp[1024]
 buf _ops_um_tmp[1024]
 
 var g_ops_out_len, g_ops_title_len, g_ops_rc, g_ops_has_out: i64
+var g_ops_lines_n, g_ops_lines_for_len: i64
 var g_ops_bin_len, g_ops_tool_cnt, g_ops_tool_sel, g_ops_cfg_loaded: i64
 var g_ops_last_copy_bytes, g_ops_last_copy_files, g_ops_last_copy_dirs: i64
 var g_ops_hot_cnt, g_ops_um_cnt: i64
@@ -100,6 +102,21 @@ var _ops_tc_len: [8]i64
 @no_alloc fn ops_title_len() -> i64 = g_ops_title_len
 @no_alloc fn ops_rc() -> i64 = g_ops_rc
 @no_alloc fn ops_has_out() -> i64 = g_ops_has_out
+
+/// Line count of the OUTPUT buffer, recomputed only when its length changed
+/// (the buffer is written by several call sites, so the length is the guard).
+fn ops_out_lines() -> i64 {
+    if g_ops_out_len == g_ops_lines_for_len and g_ops_out_len >= 0 { return g_ops_lines_n }
+    op = _ops_ptr_out()
+    n = 0
+    for i in 0..g_ops_out_len {
+        if arena.rd8(op + i) == 10 { n += 1 }
+    }
+    if g_ops_out_len > 0 and arena.rd8(op + g_ops_out_len - 1) != 10 { n += 1 }
+    g_ops_lines_n = n
+    g_ops_lines_for_len = g_ops_out_len
+    return n
+}
 @no_alloc fn ops_tool_count() -> i64 = g_ops_tool_cnt
 @no_alloc fn ops_tool_sel() -> i64 = g_ops_tool_sel
 @no_alloc fn ops_set_tool_sel(idx: i64) -> i64 {
@@ -148,6 +165,35 @@ fn _set_out_msg(s: []u8, rc: i64) {
     g_ops_out_len = _copy_str_c(_ops_ptr_out(), s, 16384)
     g_ops_rc = rc
     g_ops_has_out = 1
+    if rc != 0 { log.log_err(s) }
+    if rc == 0 { log.log_info(s) }
+}
+
+/// Appends raw bytes to the OUTPUT pane (used by the render fixtures and by
+/// multi-line tool output).
+@no_alloc
+fn ops_append_out(ptr: i64, n: i64) -> i64 {
+    if n <= 0 { return g_ops_out_len }
+    room = 16384 - g_ops_out_len - 1
+    if room <= 0 { return g_ops_out_len }
+    m = n
+    if m > room { m = room }
+    op = _ops_ptr_out()
+    for k in 0..m { arena.wr8(op + g_ops_out_len + k, arena.rd8(ptr + k)) }
+    g_ops_out_len += m
+    arena.wr8(op + g_ops_out_len, 0)
+    g_ops_has_out = 1
+    return g_ops_out_len
+}
+
+/// Clears the OUTPUT pane without touching the log ring (Ctrl+K also clears the log).
+@no_alloc
+fn ops_clear_out() -> i64 {
+    g_ops_out_len = 0
+    g_ops_has_out = 0
+    g_ops_rc = 0
+    arena.wr8(_ops_ptr_out(), 0)
+    return 0
 }
 
 @no_alloc
@@ -188,6 +234,7 @@ fn _ops_set_copy_ok_msg(bytes: i64) {
     }
     g_ops_rc = 0
     g_ops_has_out = 1
+    log.log_info_ptr(op, g_ops_out_len)
 }
 
 @no_alloc
@@ -309,6 +356,7 @@ fn _ops_set_copy_dir_ok_msg(files: i64, dirs: i64, bytes: i64) {
     }
     g_ops_rc = 0
     g_ops_has_out = 1
+    log.log_info_ptr(op, g_ops_out_len)
 }
 
 @no_alloc
