@@ -227,7 +227,7 @@ fn _run_wayland_loop(w: i64, h: i64) -> i64 {
                 }
                 acted = 0
                 ares = 0
-                if act.act_modal_active() == 1 {
+                if act.act_modal_active() != 0 {
                     # a dialog owns the keyboard
                     ares = act.act_modal_key(kc, ach, p)
                     acted = 1

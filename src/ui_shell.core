@@ -1694,6 +1694,17 @@ fn _draw_modal(fw: i64, fh: i64, sc: i64) {
     if ph > fh - 60 * sc { ph = fh - 60 * sc }
     px = (fw - pw) / 2
     py = fh / 6
+    if kind == 2 and mdl.md_sub() == mdl.MD_L_DRIVES {
+        pw = fw / 2 - 24 * sc
+        if pw < 360 * sc { pw = 360 * sc }
+        if pw > fw - 24 * sc { pw = fw - 24 * sc }
+        if mdl.md_arg() == 0 {
+            px = 12 * sc
+        } else {
+            px = fw - pw - 12 * sc
+        }
+        py = 90 * sc
+    }
     fb.fb_fill_rect(px - 8 * sc, py - 8 * sc, pw + 16 * sc, ph + 16 * sc, theme.c_overlay())
     fb.fb_box(px, py, pw, ph, theme.c_palette(), theme.c_border_active())
     # title bar
@@ -1736,14 +1747,18 @@ fn _draw_modal(fw: i64, fh: i64, sc: i64) {
         idx = scr + i
         if idx >= cnt { break }
         ry = ly + i * lh
+        is_sep = 0
+        if mdl.md_item_tag(idx) < 0 { is_sep = 1 }
         bg = theme.c_palette()
-        if idx == sel { bg = theme.c_cursor() }
+        if idx == sel and is_sep == 0 { bg = theme.c_cursor() }
         fb.fb_fill_rect(px + 8 * sc, ry, pw - 16 * sc, lh, bg)
-        if idx == sel { fb.fb_fill_rect(px + 8 * sc, ry, 3 * sc, lh, theme.c_accent()) }
+        if idx == sel and is_sep == 0 { fb.fb_fill_rect(px + 8 * sc, ry, 3 * sc, lh, theme.c_accent()) }
         fb.fb_clip_set(px + 14 * sc, ry, pw - 30 * sc, lh)
-        fb.fb_draw_mem(px + 16 * sc, ry + 3 * sc, mdl.md_item_ptr(idx), mdl.md_item_len(idx), theme.c_text(), sc)
+        tc = theme.c_text()
+        if is_sep == 1 { tc = theme.c_text_muted() }
+        fb.fb_draw_mem(px + 16 * sc, ry + 3 * sc, mdl.md_item_ptr(idx), mdl.md_item_len(idx), tc, sc)
         fb.fb_clip_reset()
-        _hit_add(px + 8 * sc, ry, pw - 16 * sc, lh, 130 + i, idx)
+        if is_sep == 0 { _hit_add(px + 8 * sc, ry, pw - 16 * sc, lh, 130 + i, idx) }
     }
     fy = py + ph - 30 * sc
     if kind == 3 {

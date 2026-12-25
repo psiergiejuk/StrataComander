@@ -1228,11 +1228,13 @@ fn act_modal_key(kc: i64, ch: i64, p: i64) -> i64 {
         }
         if kc == 103 {
             mdl.md_sel_move(-1)
+            if mdl.md_item_tag(mdl.md_sel()) < 0 { mdl.md_sel_move(-1) }
             g_act_dirty = 1
             return 1
         }
         if kc == 108 {
             mdl.md_sel_move(1)
+            if mdl.md_item_tag(mdl.md_sel()) < 0 { mdl.md_sel_move(1) }
             g_act_dirty = 1
             return 1
         }
@@ -1500,7 +1502,10 @@ fn act_key(kc: i64, ctrl: i64, alt: i64, shift: i64, ch: i64, p: i64) -> i64 {
 }
 
 @no_alloc
-fn act_modal_active() -> i64 = mdl.md_active()
+fn act_modal_active() -> i64 {
+    if mdl.md_active() != 0 { return 1 }
+    return 0
+}
 
 /// Central click/action dispatcher (ids shared with `ui_shell` hit-tests).
 @no_alloc
