@@ -1984,7 +1984,7 @@ fn _draw_help(fw: i64, fh: i64, sc: i64) {
     _help_line(x3, y1, "Alt+Enter", "Insert name into command line", sc)
     _help_line(x3, y1 + lh, "Ctrl+Enter", "Insert full path", sc)
     _help_line(x3, y1 + lh * 2, "Ctrl+Shift+C/V", "Copy paths / paste", sc)
-    _help_line(x3, y1 + lh * 3, "Ctrl+O / Ctrl+X", "Console drawer", sc)
+    _help_line(x3, y1 + lh * 3, "Ctrl+O / Ctrl+X", "Open terminal / Console drawer", sc)
     _help_line(x3, y1 + lh * 4, "Alt+T", "External tools", sc)
     _help_line(x3, y1 + lh * 5, "Ctrl+Q", "Quick-view toggle", sc)
     _help_line(x3, y1 + lh * 6, "Enter", "Run command / open entry", sc)

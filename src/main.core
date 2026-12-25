@@ -292,6 +292,15 @@ fn _run_wayland_loop(w: i64, h: i64) -> i64 {
                     ui_shell.ui_set_mode(2)
                     dirty = 1
                 } else if ctrl == 1 and kc == 24 {
+                    # Ctrl+O: open external terminal in active panel's directory
+                    if vfs.v_rem_on(p) == 0 and vfs.v_arch_on(p) == 0 {
+                        ops.ops_open_terminal(vfs.v_path_ptr(p), vfs.v_path_len(p))
+                    } else {
+                        ops.ops_open_terminal(ops.ops_hot_path_ptr(0), ops.ops_hot_path_len(0))
+                    }
+                    dirty = 1
+                } else if ctrl == 1 and kc == 45 {
+                    # Ctrl+X: toggle in-app console drawer
                     con_on = ui_shell.ui_get_state(4)
                     ui_shell.ui_set_console(1 - con_on)
                     dirty = 1

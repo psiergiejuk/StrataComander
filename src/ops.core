@@ -987,6 +987,54 @@ fn ops_launch_tool_detached(idx: i64) -> i64 {
     return 0
 }
 
+/// Opens a detached system terminal emulator in `dir_ptr` (Ctrl+O).
+/// Prefers `[tools] terminal` from strcomander.toml if installed, else auto-detects
+/// ptyxis / kgx / gnome-terminal / kitty / alacritty / foot / konsole / wezterm / xterm.
+fn ops_open_terminal(dir_ptr: i64, dir_len: i64) -> i64 {
+    ops_load_config()
+    cb = _ops_sh_cmd.ptr
+    pos = fmt.put_str(cb, 2048, 0, "cd '")
+    for i in 0..dir_len {
+        c = arena.rd8(dir_ptr + i)
+        if c == 39 {
+            pos = fmt.put_str(cb, 2048, pos, "'\\''")
+        } else if pos < 1600 {
+            arena.wr8(cb + pos, c)
+            pos += 1
+        }
+    }
+    pos = fmt.put_str(cb, 2048, pos, "' && (")
+    # Try configured [tools] terminal first if installed
+    for t in 0..g_ops_tool_cnt {
+        np = _ops_ptr_tn(t)
+        nl = ops_tool_name_len(t)
+        if nl == 8 and arena.rd8(np) == 116 and arena.rd8(np + 1) == 101 and arena.rd8(np + 2) == 114 and arena.rd8(np + 3) == 109 {
+            cp = _ops_ptr_tc(t)
+            cl = ops_tool_cmd_len(t)
+            if cl > 0 and pos + cl * 2 + 40 < 1900 {
+                pos = fmt.put_str(cb, 2048, pos, "command -v ")
+                for k in 0..cl {
+                    if arena.rd8(cp + k) == 32 { break }
+                    arena.wr8(cb + pos, arena.rd8(cp + k))
+                    pos += 1
+                }
+                pos = fmt.put_str(cb, 2048, pos, " >/dev/null 2>&1 && exec ")
+                for k in 0..cl {
+                    arena.wr8(cb + pos, arena.rd8(cp + k))
+                    pos += 1
+                }
+                pos = fmt.put_str(cb, 2048, pos, "; ")
+            }
+        }
+    }
+    pos = fmt.put_str(cb, 2048, pos, "for t in ptyxis kgx gnome-terminal kitty alacritty foot konsole wezterm xfce4-terminal xterm; do command -v \"$t\" >/dev/null 2>&1 && exec \"$t\"; done)")
+    arena.wr8(cb + pos, 0)
+    ops_spawn_detached(cb)
+    _set_title("Terminal")
+    _set_out_msg("Opened terminal in current directory.\n", 0)
+    return 0
+}
+
 # ---------------------------------------------------------------------------
 # Process Control Center client (delegates 100% to `strata dev proc ... --json`).
 # GUI never sends raw signals directly — same contract as AI agents.
