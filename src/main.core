@@ -140,6 +140,7 @@ fn _run_wayland_loop(w: i64, h: i64) -> i64 {
                 }
             } else if mode == 1 {
                 alt_e = wayland.alt_down()
+                ectrl = wayland.ctrl_down()
                 # Klawisze przechwytujące listę podpowiedzi mają pierwszeństwo nad zwykłą edycją.
                 if kc == 1 and editor.ed_comp_on() == 1 {
                     editor.ed_comp_close()
@@ -214,7 +215,19 @@ fn _run_wayland_loop(w: i64, h: i64) -> i64 {
                 } else if kc == 28 {
                     editor.ed_newline()
                     dirty = 1
-                } else if kc == 31 {
+                } else if kc == 44 and ectrl == 1 and wayland.last_key_shift() == 1 {
+                    editor.ed_redo()
+                    dirty = 1
+                } else if kc == 44 and ectrl == 1 {
+                    editor.ed_undo()
+                    dirty = 1
+                } else if kc == 21 and ectrl == 1 {
+                    editor.ed_redo()
+                    dirty = 1
+                } else if kc == 57 and ectrl == 1 {
+                    editor.ed_comp_open()
+                    dirty = 1
+                } else if kc == 31 and ectrl == 1 {
                     editor.ed_save()
                     dirty = 1
                 } else {

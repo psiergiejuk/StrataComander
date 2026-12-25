@@ -444,12 +444,23 @@ fn apps_del(idx: i64) -> i64 {
 }
 
 # Uruchom wpis: /bin/sh -c <komenda>, odłączone (podwójny fork), bez blokowania UI.
-fn apps_launch(idx: i64) -> i64 {
+# Komenda przechodzi przez tę samą ekspansję co user menu: %f nazwa, %p pełna ścieżka,
+# %d katalog bieżący panelu `pane`.
+buf _apps_xcmd[512]
+
+fn apps_launch_p(idx: i64, pane: i64) -> i64 {
     apps_load()
     if idx < 0 or idx >= g_apps_cnt { return -1 }
     if app_ent.cmd_len[idx] <= 0 { return -1 }
-    return ops.ops_spawn_detached(apps_cmd_ptr(idx))
+    n = ops.ops_expand_cmd(apps_cmd_ptr(idx), app_ent.cmd_len[idx], pane, _apps_xcmd.ptr, 500)
+    if n <= 0 { return -1 }
+    return ops.ops_spawn_detached(_apps_xcmd.ptr)
 }
+
+fn apps_launch(idx: i64) -> i64 = apps_launch_p(idx, 0)
+
+# Ostatnia rozwinięta komenda — dla self-testów i podglądu.
+@no_alloc fn apps_last_cmd_ptr() -> i64 = _apps_xcmd.ptr
 
 @no_alloc fn apps_icon_w(i: i64) -> i64 = image.width(app_ent.img[i])
 @no_alloc fn apps_icon_h(i: i64) -> i64 = image.height(app_ent.img[i])

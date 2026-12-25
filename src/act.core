@@ -743,6 +743,62 @@ fn act_hotlist_open(p: i64) -> i64 {
     return 0
 }
 
+# Pełna ścieżka bieżącego wpisu do schowka (ten sam bufor co Ctrl+Shift+C).
+fn act_ctx_copy_path(p: i64) -> i64 {
+    cur = vfs.v_pget(p, 1)
+    bp = sys.slice_ptr(_act_tmp[0..1024])
+    n = vfs.v_copy_child_path(p, cur, bp, 1000)
+    if n <= 0 { return 1 }
+    clip.clip_clear()
+    clip.clip_push(bp, n)
+    clip.clip_push_ch(10)
+    _act_notice("Copy path", "Full path copied to the clipboard.\n", 0)
+    g_act_dirty = 1
+    return 0
+}
+
+# Okno właściwości: nazwa, rozmiar, rodzaj, data i pełna ścieżka (bez nowych zależności).
+fn act_props_open(p: i64) -> i64 {
+    cur = vfs.v_pget(p, 1)
+    if cur < 0 or cur >= vfs.v_pget(p, 0) { return 1 }
+    np = vfs.v_name_ptr(p, cur)
+    nl = vfs.v_eget(p, cur, 0)
+    sz = vfs.v_eget(p, cur, 1)
+    knd = vfs.v_eget(p, cur, 2)
+    mdl.md_open_list(50, "Properties", "Enter/Esc close")
+    mdl.md_list_reset()
+    bp = sys.slice_ptr(_act_tmp[0..1024])
+    pos = 0
+    pos = fmt.put_str(bp, 1000, pos, "Name:   ")
+    for i in 0..nl { arena.wr8(bp + pos, arena.rd8(np + i)); pos += 1 }
+    mdl.md_list_add(bp, pos)
+    pos = 0
+    pos = fmt.put_str(bp, 1000, pos, "Size:   ")
+    pos = fmt.put_size(bp, 1000, pos, sz)
+    pos = fmt.put_str(bp, 1000, pos, "  (")
+    pos = fmt.put_i64(bp, 1000, pos, sz)
+    pos = fmt.put_str(bp, 1000, pos, " B)")
+    mdl.md_list_add(bp, pos)
+    pos = 0
+    pos = fmt.put_str(bp, 1000, pos, "Kind:   ")
+    if knd == 1 { pos = fmt.put_str(bp, 1000, pos, "directory") }
+    else if knd == 2 { pos = fmt.put_str(bp, 1000, pos, "symlink") }
+    else if knd == 3 { pos = fmt.put_str(bp, 1000, pos, ".core source") }
+    else if knd == 4 { pos = fmt.put_str(bp, 1000, pos, ".json") }
+    else if knd == 6 { pos = fmt.put_str(bp, 1000, pos, ".toml") }
+    else if knd == 7 { pos = fmt.put_str(bp, 1000, pos, "text") }
+    else if knd == 8 { pos = fmt.put_str(bp, 1000, pos, "ELF binary") }
+    else { pos = fmt.put_str(bp, 1000, pos, "file") }
+    mdl.md_list_add(bp, pos)
+    pos = 0
+    pos = fmt.put_str(bp, 1000, pos, "Path:   ")
+    n2 = vfs.v_copy_child_path(p, cur, bp + pos, 900)
+    if n2 > 0 { pos += n2 }
+    mdl.md_list_add(bp, pos)
+    g_act_dirty = 1
+    return 0
+}
+
 fn _act_ctx_item(s: []u8, tag: i64) -> i64 {
     bp = _act_tmp.ptr
     for i in 0..s.len { arena.wr8(bp + i, s[i]) }
@@ -767,6 +823,10 @@ fn act_ctxmenu_open(packed: i64) -> i64 {
     _act_ctx_item("Delete [F8]", 6)
     _act_ctx_item("New folder [F7]", 7)
     _act_ctx_item("Find in files [Ctrl+F]", 8)
+    _act_ctx_item("Pack to .zip [Alt+F5]", 9)
+    _act_ctx_item("Extract archive [Alt+F9]", 10)
+    _act_ctx_item("Copy full path", 11)
+    _act_ctx_item("Properties", 12)
     g_act_dirty = 1
     return 0
 }
@@ -825,6 +885,14 @@ fn act_list_pick(p: i64) -> i64 {
             return act_mkdir_open(p)
         } else if tag == 8 {
             return act_find_open(p)
+        } else if tag == 9 {
+            return act_pack_open(p)
+        } else if tag == 10 {
+            return act_unpack_open(p)
+        } else if tag == 11 {
+            return act_ctx_copy_path(p)
+        } else if tag == 12 {
+            return act_props_open(p)
         }
         g_act_dirty = 1
         return 0
@@ -1558,6 +1626,10 @@ fn act_modal_key(kc: i64, ch: i64, p: i64) -> i64 {
 /// Returns 1 when the key was consumed.
 @no_alloc
 fn act_key(kc: i64, ctrl: i64, alt: i64, shift: i64, ch: i64, p: i64) -> i64 {
+    # Alt+A: pokaż/schowaj dock aplikacji
+    if kc == 30 and alt == 1 and ctrl == 0 {
+        return act_run(97, 0)
+    }
     if keys.k_new_tab(kc, ctrl, alt, shift) == 1 {
         act_new_tab(p)
         return 1
@@ -1796,6 +1868,12 @@ fn act_modal_active() -> i64 {
 /// Central click/action dispatcher (ids shared with `ui_shell` hit-tests).
 @no_alloc
 fn act_run(a: i64, arg: i64) -> i64 {
+    # Alt+A chowa/pokazuje dock aplikacji (layout zwalnia 54 px, gdy schowany).
+    if a == 97 {
+        if ui_shell.ui_dock_on() == 1 { ui_shell.ui_dock_set(0) } else { ui_shell.ui_dock_set(1) }
+        g_act_dirty = 1
+        return 0
+    }
     p = ui_shell.ui_get_state(0)
     if a == A_NEW_TAB { return act_new_tab(p) }
     if a == A_CLOSE_TAB { return act_close_tab(p) }

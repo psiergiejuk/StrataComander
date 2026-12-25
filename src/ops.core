@@ -1660,9 +1660,9 @@ fn _home_probe() -> i64 {
 /// Expands %f (entry name), %p (full path), %d (panel directory) inside a user-menu
 /// command line and returns the expanded cstring length.
 @no_alloc
-fn ops_um_expand(i: i64, pane: i64, dst: i64, cap: i64) -> i64 {
-    cp = _ops_um_cmd_ptr(i)
-    cl = _ops_um_cmd_len(i)
+# Podstawia w komendzie %f (nazwa wpisu), %p (pełna ścieżka), %d (katalog bieżący).
+# Wspólne dla user menu (F9) i docku aplikacji.
+fn ops_expand_cmd(cp: i64, cl: i64, pane: i64, dst: i64, cap: i64) -> i64 {
     cur = vfs.v_pget(pane, 1)
     np = vfs.v_name_ptr(pane, cur)
     nl = vfs.v_eget(pane, cur, 0)
@@ -1714,6 +1714,10 @@ fn ops_um_expand(i: i64, pane: i64, dst: i64, cap: i64) -> i64 {
     }
     arena.wr8(dst + pos, 0)
     return pos
+}
+
+fn ops_um_expand(i: i64, pane: i64, dst: i64, cap: i64) -> i64 {
+    return ops_expand_cmd(_ops_um_cmd_ptr(i), _ops_um_cmd_len(i), pane, dst, cap)
 }
 
 /// True when user-menu entry `i` applies to the cursor entry's extension.

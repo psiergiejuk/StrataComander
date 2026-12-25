@@ -18,8 +18,10 @@ import act
 import apps
 import editor
 import arch
+import clip
 import mdl
 import nav
+import ops
 import remote
 import task
 import ui_shell
@@ -471,7 +473,7 @@ fn stest_ui() -> i64 {
     vfs.v_select_by_name(0, "a.txt")
     act.act_run(95, 0 * 4096 + vfs.v_pget(0, 1))
     ok_m = 0
-    if mdl.md_active() != 0 and mdl.md_cnt() == 8 { ok_m = 1 }
+    if mdl.md_active() != 0 and mdl.md_cnt() == 12 { ok_m = 1 }
     _ut_chk(36, ok_m)
     mdl.md_set_sel(4)
     act.act_list_pick(0)
@@ -602,8 +604,81 @@ fn stest_ui() -> i64 {
     apps.apps_set_cfg_path_s("strcomander.toml")
     apps.apps_load()
 
+    # 61-68. Domknięcie braków: właściwości, kopiowanie ścieżki, pack, undo/redo, %f/%p/%d, Alt+A.
+    _ut_set(0, "/tmp/sc_ui/l")
+    vfs.v_select_by_name(0, "a.txt")
+    # 61. pozycja 12 (indeks 11) = Properties -> lista z 4 wierszami
+    act.act_run(95, 0 * 4096 + vfs.v_pget(0, 1))
+    mdl.md_set_sel(11)
+    act.act_list_pick(0)
+    ok_c2 = 0
+    if mdl.md_active() != 0 and mdl.md_cnt() == 4 { ok_c2 = 1 }
+    _ut_chk(61, ok_c2)
+    mdl.md_close()
+    # 62. pozycja 11 (indeks 10) = Copy full path -> ścieżka w schowku
+    act.act_run(95, 0 * 4096 + vfs.v_pget(0, 1))
+    mdl.md_set_sel(10)
+    act.act_list_pick(0)
+    ok_c3 = 0
+    if clip.clip_len() > 8 and _ut_has(clip.clip_ptr(), clip.clip_len(), "/tmp/sc_ui/l/a.txt") == 1 { ok_c3 = 1 }
+    _ut_chk(62, ok_c3)
+    mdl.md_close()
+    # 63. pozycja 9 (indeks 8) = Pack -> otwiera prompt archiwum
+    act.act_run(95, 0 * 4096 + vfs.v_pget(0, 1))
+    mdl.md_set_sel(8)
+    act.act_list_pick(0)
+    ok_c4 = 0
+    if mdl.md_active() != 0 { ok_c4 = 1 }
+    _ut_chk(63, ok_c4)
+    mdl.md_close()
+    # 64-66. Undo/redo edytora
+    _ut_put("/tmp/sc_ui/l", "und.core", "abc\n")
+    _ut_set(0, "/tmp/sc_ui/l")
+    vfs.v_select_by_name(0, "und.core")
+    editor.ed_open_selected(0)
+    editor.ed_set_cursor(1, 1)
+    editor.ed_insert_ch(120)
+    editor.ed_insert_ch(121)
+    editor.ed_insert_ch(122)
+    len_after = editor.ed_meta(0)
+    editor.ed_undo()
+    editor.ed_undo()
+    editor.ed_undo()
+    ok_u1 = 0
+    if editor.ed_meta(0) == len_after - 3 and editor.ed_und_depth() == 0 { ok_u1 = 1 }
+    _ut_chk(64, ok_u1)
+    editor.ed_redo()
+    editor.ed_redo()
+    editor.ed_redo()
+    ok_u2 = 0
+    if editor.ed_meta(0) == len_after and _ut_cstr_eq(editor.ed_ptr(), 3, "xyz") == 1 { ok_u2 = 1 }
+    _ut_chk(65, ok_u2)
+    editor.ed_set_cursor(2, 1)
+    editor.ed_insert_ch(97)
+    editor.ed_insert_ch(98)
+    editor.ed_comp_open()
+    editor.ed_comp_accept()
+    len_acc = editor.ed_meta(0)
+    editor.ed_undo()
+    ok_u3 = 0
+    if len_acc > 0 and editor.ed_meta(0) == len_acc - 1 { ok_u3 = 1 }
+    _ut_chk(66, ok_u3)
+    # 67. ekspansja %d w komendzie docku (bez uruchamiania procesu)
+    exp_src = "%d/out"
+    exp_n = ops.ops_expand_cmd(sys.slice_ptr(exp_src), 6, 0, _ut_a.ptr, 900)
+    ok_x1 = 0
+    if exp_n > 6 and _ut_has(_ut_a.ptr, exp_n, "/out") == 1 and _ut_has(_ut_a.ptr, exp_n, "%d") == 0 { ok_x1 = 1 }
+    _ut_chk(67, ok_x1)
+    # 68. Alt+A chowa dock (layout zwalnia miejsce) i przywraca
+    ui_shell.ui_dock_set(0)
+    ok_x2 = 0
+    if ui_shell.ui_dock_on() == 0 { ok_x2 = 1 }
+    ui_shell.ui_dock_set(1)
+    if ui_shell.ui_dock_on() != 1 { ok_x2 = 0 }
+    _ut_chk(68, ok_x2)
+
     if g_ut_fail == 0 {
-        print("self-test-ui: PASS (tabs + sort + hidden + swap + sync + filter + rename + mkdir + delete-tree + copy + insert + archive-vfs + find + compare + mask + nested + clipboard + right-pane + drives + context-menu + editor-completion + ftp-scp + apps-dock)")
+        print("self-test-ui: PASS (tabs + sort + hidden + swap + sync + filter + rename + mkdir + delete-tree + copy + insert + archive-vfs + find + compare + mask + nested + clipboard + right-pane + drives + context-menu + editor-completion + ftp-scp + apps-dock + menu-extras + undo-redo + dock-expand)")
         return 0
     }
     print("self-test-ui: FAIL")

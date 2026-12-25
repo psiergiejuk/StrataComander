@@ -54,10 +54,21 @@ A vertical strip of icon tiles on the right edge. Each tile launches a command t
 "Git log"    = "icons/git.png"
 ```
 
-- **Click a tile** — runs the command; hover shows the label next to the dock.
-- **Click `+`** — three-step dialog in-app: *name → command → icon PNG path*. Saves directly to `strcomander.toml`.
-- **Right click a tile** — asks `Remove from dock?` and rewrites `strcomander.toml`.
-- **Icons** — PNG files referenced from `[app_icons]`, decoded once at load time; missing files fall back to a colored letter tile. Up to 16 entries; four sample icons ship in `icons/`.
+- **Click a tile** — runs the command; hover shows the label next to the dock. The command is
+  expanded like the F9 user menu: `%f` current entry name, `%p` full path, `%d` current directory.
+- **Alt+A** — hides / shows the dock (the panels get the 54 px back).
+- **Click `+`** — three-step dialog in-app: *name → command → icon PNG path*. Empty icon path
+  means the fallback tile. The dialog **writes the entry into `strcomander.toml`** itself
+  (it rewrites only the `[apps]`/`[app_icons]` sections and leaves the rest of the file
+  byte for byte), then reloads — no restart needed.
+- **Right click a tile** — asks `Remove from dock?` (Enter/Y removes, Esc/N cancels) and rewrites
+  the config the same way.
+- **Icons** — PNG files referenced from `[app_icons]`, decoded once at load time with the same
+  decoder that drives the image preview, scaled with nearest-neighbour into the tile. A missing
+  or unreadable file falls back to the first letter of the label on a colour derived from the
+  name — so the dock always looks intentional, even with no icon files at all.
+- Limits: 16 entries, 40-char labels, 160-char commands, 256-char icon paths; four sample
+  icons ship in `icons/`.
 
 ## Editor (F4) — gedit-style, with STRATA completion
 
@@ -73,6 +84,8 @@ byte count in the status bar, `[MODIFIED]` marker, `Ctrl+S Save`, `Esc Close`.
 | **Esc** | closes the list only (a second Esc closes the editor) |
 | **Home / End** | start / end of the current line |
 | **Delete** | deletes the character under the cursor |
+| **Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z** | undo / redo (single char edits *and* accepted completions) |
+| **Ctrl+Space** | same list as Tab (for keyboards where Tab is muscle memory for indenting) |
 | **Left click** | places the cursor at the clicked line and column (`ui_ed_cell` maps pixels with the very same constants the renderer uses) |
 | click on a list row | accepts that completion |
 
@@ -89,8 +102,9 @@ allocated: candidates are copied into a fixed 4 KB buffer (`_ed_comp[4096]`), of
 - **Left click** — select a row in either pane (double click opens the file in the editor /
   QuickView, as before). Clicks on tabs, headers, pills and the palette work unchanged.
 - **Right click (evdev 273) on a file row** — selects that row and opens the *File actions*
-  menu: Open in QuickView, Edit in editor [F4], Copy [F5], Move [F6], Rename [F2], Delete [F8],
-  New folder [F7], Find in files [Ctrl+F]. Every item calls the same action function as its
+  menu (12 entries): Open in QuickView, Edit in editor [F4], Copy [F5], Move [F6], Rename [F2],
+  Delete [F8], New folder [F7], Find in files [Ctrl+F], Pack to .zip [Alt+F5], Extract archive
+  [Alt+F9], Copy full path (clipboard), Properties (name / size / kind / path). Every item calls the same action function as its
   keyboard shortcut (one source of truth, no duplicated logic); `Enter` runs, `Esc` closes.
   Right click outside a row (background, header, empty pane) opens nothing.
 - Plumbing: `std.wayland.last_button()` already reports the evdev code, so no toolchain change was

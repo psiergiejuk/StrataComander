@@ -472,6 +472,8 @@ table pane_geo[2] {
     w: i64
 }
 
+@no_alloc fn ui_dock_on() -> i64 = g_dock_on
+
 @no_alloc fn ui_dock_set(v: i64) -> i64 {
     g_dock_on = v
     return v
@@ -1988,12 +1990,14 @@ fn _draw_help(fw: i64, fh: i64, sc: i64) {
     _help_line(x3, y1 + lh * 6, "Enter", "Run command / open entry", sc)
     _help_line(x3, y1 + lh * 7, "Backspace", "Parent directory", sc)
     _help_line(x3, y1 + lh * 8, "PgUp / PgDn", "Page panel", sc)
-    _help_line(x3, y1 + lh * 9, "Right click", "File actions context menu", sc)
+    _help_line(x3, y1 + lh * 9, "Right click", "File actions context menu (12)", sc)
     _help_line(x3, y1 + lh * 10, "Del (in favs)", "Remove favorite from list", sc)
-    _help_line(x3, y1 + lh * 11, "F4: Tab / Enter", "Complete / auto-indent", sc)
+    _help_line(x3, y1 + lh * 11, "F4: Tab / Ctrl+Space", "Complete / auto-indent", sc)
     _help_line(x3, y1 + lh * 12, "F4: Home/End/Del", "Line start/end, delete char", sc)
     _help_line(x3, y1 + lh * 13, "F4: Left click", "Place cursor at line/col", sc)
-    _help_line(x3, y1 + lh * 14, "F1 / F10", "This help / Quit", sc)
+    _help_line(x3, y1 + lh * 14, "F4: Ctrl+Z / Ctrl+Y", "Undo / redo", sc)
+    _help_line(x3, y1 + lh * 15, "Alt+A", "Show / hide app dock", sc)
+    _help_line(x3, y1 + lh * 16, "F1 / F10", "This help / Quit", sc)
     fb.fb_draw_str(px + 16 * sc, py + ph - 30 * sc, "keymap profile: strcomander.toml [keys] keymap = hybrid | mc | tc", theme.c_text_dim(), sc)
     fb.fb_draw_str(px + pw - 130 * sc, py + ph - 30 * sc, "F1 / Esc close", theme.c_text_muted(), sc)
 }
@@ -2464,7 +2468,15 @@ fn ui_handle_click_btn(mx: i64, my: i64, now_ms: i64, btn: i64) -> i64 {
     }
     if found_act == 0 { return 0 }
     if found_act >= 170 and found_act <= 185 {
-        apps.apps_launch(found_arg)
+        idx = found_arg
+        if btn == 273 {
+            # 44 = MD_C_APP_DEL z act.core; ui_shell nie może importować act (cykl), więc idzie przez ui_request
+            mdl.md_open_confirm(44, "Remove from dock", "Enter/Y remove | Esc/N cancel", idx)
+            mdl.md_list_reset()
+            mdl.md_list_add(apps.apps_name_ptr(idx), apps.apps_name_len(idx))
+            return 1
+        }
+        apps.apps_launch_p(idx, g_active_pane)
         return 1
     }
     if found_act == 169 {
