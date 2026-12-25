@@ -56,6 +56,7 @@ When `WAYLAND_DISPLAY` is not set, render headlessly to PPM or run built-in test
 ./build/strata-comander --self-test-ops --left /tmp/l --right /tmp/r --select demo.txt
 
 # Built-in Round 44 verification (Quick-View scroll+auto-focus + MC cmdbar + recursive dir copy + guards)
+# fixtures: --left needs a 100+ line long.txt and a copy_src/ directory, --right must be empty
 ./build/strata-comander --self-test-r44 --left /tmp/src --right /tmp/dst --select long.txt
 
 # Engine self-test: tabs, sorting, filters, masks, rename, mren, compare, diff, find,
@@ -65,6 +66,12 @@ When `WAYLAND_DISPLAY` is not set, render headlessly to PPM or run built-in test
 # End-to-end action self-test: drives the real action layer and verifies the files
 # on disk (tabs, sort, hidden, swap, sync, filter, rename, mkdir, delete, copy, insert)
 ./build/strata-comander --self-test-ui
+```
+
+### One-shot test run
+
+```bash
+./tests/run-self-tests.sh          # builds fixtures, runs r45 + ui + mouse + ops + r44
 ```
 
 ### Screenshots

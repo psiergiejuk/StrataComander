@@ -498,6 +498,10 @@ self-test-ui:  PASS (tabs + sort + hidden + swap + sync + filter + rename + mkdi
                     + delete + copy + insert + archive + find + compare + mask)
 ```
 
+The one-shot runner `tests/run-self-tests.sh` creates the fixtures
+(a 150-line `long.txt` and a `copy_src/` tree for `--self-test-r44`, scratch
+directories for the others) and runs all five suites.
+
 `--self-test-ui` performs **25** checks (the summary line lists the areas).
 `--self-test-r45` (src/stest.core) works on module APIs and fake filesystems under
 `/tmp/sc_r45`; `--self-test-ui` (src/uitest.core) starts with a clean `/tmp/sc_ui`, then
