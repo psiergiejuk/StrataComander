@@ -1,0 +1,193 @@
+# Build StrataComander with the STRATA toolchain (zero-Python, self-hosted bootstrap).
+#
+# The toolchain is not vendored: it is cloned from github.com/psiergiejuk/Strata and
+# bootstrapped with `make bootstrap` (seed = the committed `bin/stratac`, x86-64 static;
+# needs only `sh` + `awk`, no Python, no LLVM).
+#
+# MEASURED STATE OF THE TARGETS FOR THIS PROJECT (checked with the published toolchain,
+# `strata build src/main.core --target <t>`), so nobody has to guess why a leg is red:
+#
+#   linux-x86_64      OK       ELF64 x86-64, statically linked, zero libc   (~882 KB)
+#   windows-x86_64    BLOCKED  compiler: "windows-x86_64: __sys_time is not implemented
+#                              on this target (it would emit a Linux syscall)"
+#   universal-x86_64  BLOCKED  same error — the universal image embeds the Windows slice
+#   linux-arm64       BLOCKED  compiler: "linux-arm64: too many functions (>1024)"
+#                              (experimental backend limit; this app has >1500)
+#
+# The app itself is the blocker for Windows/universal: it is a Wayland GUI built on
+# std.sys time/socket/fork, and those builtins have no PE32+ lowering yet. The legs run
+# anyway, put the compiler's own message into the job summary, and upload an artifact
+# automatically the moment the toolchain learns to lower what is missing. They are
+# `continue-on-error` so a permanently red pipeline does not drown real regressions.
+#
+# What you get today from a push: a tested linux-x86_64 binary and a "universal" bundle
+# (tar.gz + zip + SHA256SUMS) that carries every binary this run managed to produce.
+
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  STRATA_REPO: https://github.com/psiergiejuk/Strata.git
+  BIN: build/strata-comander
+
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    runs-on: ubuntu-24.04
+    continue-on-error: ${{ !matrix.required }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # the only target this project can be built for today
+          - target: linux-x86_64
+            artifact: linux-x86_64
+            required: true
+            suffix: ''
+          # kept so that the day the toolchain gains the missing lowering, they go green
+          - target: windows-x86_64
+            artifact: windows-x86_64
+            required: false
+            suffix: '.exe'
+          - target: universal-x86_64
+            artifact: universal-x86_64
+            required: false
+            suffix: '.exe'
+          - target: linux-arm64
+            artifact: linux-arm64
+            required: false
+            suffix: ''
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Fetch and bootstrap the STRATA toolchain
+        run: |
+          set -euo pipefail
+          git clone --depth 1 "$STRATA_REPO" "$RUNNER_TEMP/Strata"
+          cd "$RUNNER_TEMP/Strata"
+          make bootstrap
+          ./build/stratac --help >/dev/null 2>&1 || true
+          echo "toolchain: $RUNNER_TEMP/Strata/build/strata"
+          echo "stratac:   $(stat -c%s build/stratac) B"
+          echo "## Toolchain" >> "$GITHUB_STEP_SUMMARY"
+          echo "- STRATA @ $(git rev-parse --short HEAD) — \`stratac\` $(stat -c%s build/stratac) B" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Build ${{ matrix.target }}
+        id: build
+        run: |
+          set +e
+          mkdir -p build
+          OUT="$BIN${{ matrix.suffix }}"
+          "$RUNNER_TEMP/Strata/build/strata" build src/main.core \
+            --target "${{ matrix.target }}" -o "$OUT" > build/build-${{ matrix.target }}.log 2>&1
+          rc=$?
+          cat build/build-${{ matrix.target }}.log
+          if [ $rc -eq 0 ] && [ -s "$OUT" ]; then
+            echo "built=true" >> "$GITHUB_OUTPUT"
+            echo "size=$(stat -c%s "$OUT")" >> "$GITHUB_OUTPUT"
+            echo "### \`${{ matrix.target }}\` — built" >> "$GITHUB_STEP_SUMMARY"
+            echo "\`$OUT\` — $(stat -c%s "$OUT") B, sha256 \`$(sha256sum "$OUT" | cut -d' ' -f1)\`" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "built=false" >> "$GITHUB_OUTPUT"
+            echo "### \`${{ matrix.target }}\` — not built (toolchain limitation, see CI header)" >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            head -5 build/build-${{ matrix.target }}.log >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            # a missing lowering must not look like a broken push when the target is advisory
+            if [ "${{ matrix.required }}" = "true" ]; then exit 1; fi
+          fi
+
+      - name: Self-tests (linux-x86_64)
+        if: matrix.target == 'linux-x86_64' && steps.build.outputs.built == 'true'
+        run: |
+          set -euo pipefail
+          ./tests/run-self-tests.sh
+          echo "### self-tests" >> "$GITHUB_STEP_SUMMARY"
+          echo "5/5 suites green (\`run-self-tests.sh\`: r45, ui, mouse, ops, r44)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Headless render smoke test (no display)
+        if: matrix.target == 'linux-x86_64' && steps.build.outputs.built == 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/shots
+          # the binary renders to a PPM without Wayland — proves it is not a stub
+          ./build/strata-comander --left /tmp --right /tmp --dump-ppm /tmp/shots/frame.ppm
+          test -s /tmp/shots/frame.ppm
+          echo "frame: $(stat -c%s /tmp/shots/frame.ppm) B"
+          cp /tmp/shots/frame.ppm build/frame.ppm
+
+      - name: Upload binary
+        if: steps.build.outputs.built == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: strata-comander-${{ matrix.artifact }}
+          path: |
+            build/strata-comander${{ matrix.suffix }}
+            build/build-${{ matrix.target }}.log
+            build/frame.ppm
+          if-no-files-found: ignore
+          retention-days: 30
+
+  package:
+    name: universal bundle
+    needs: build
+    # runs even when an advisory leg failed — it packs whatever was produced
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download every produced binary
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          pattern: strata-comander-*
+          merge-multiple: true
+
+      - name: Pack universal bundle (tar.gz + zip + SHA256SUMS)
+        run: |
+          set -euo pipefail
+          VERSION="${{ github.ref_type == 'tag' && github.ref_name || github.sha }}"
+          VERSION="${VERSION:0:12}"
+          NAME="strata-comander-${VERSION}-universal"
+          rm -rf "$NAME" "$NAME.tar.gz" "$NAME.zip"
+          mkdir -p "$NAME/logs"
+          find artifacts -maxdepth 2 -type f -name 'strata-comander*' -exec cp -t "$NAME" {} +
+          find artifacts -maxdepth 2 -type f -name '*.log' -exec cp -t "$NAME/logs" {} + || true
+          cp README.md LICENSE "$NAME"/ 2>/dev/null || true
+          if [ -z "$(find "$NAME" -maxdepth 1 -type f -name 'strata-comander*' -print -quit)" ]; then
+            echo "no binary was produced in this run — nothing to bundle" >&2
+            echo "### universal bundle: nothing to pack" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          ( cd "$NAME" && sha256sum $(find . -maxdepth 1 -type f -name 'strata-comander*' | sed 's|^\./||') > SHA256SUMS && cat SHA256SUMS )
+          tar -czf "$NAME.tar.gz" "$NAME"
+          ( cd "$NAME" && zip -qr "../$NAME.zip" . )
+          sha256sum "$NAME.tar.gz" "$NAME.zip" > "$NAME.sha256"
+          ls -la "$NAME.tar.gz" "$NAME.zip"
+          echo "### universal bundle" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          cat "$NAME/SHA256SUMS" "$NAME.sha256" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload universal bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: strata-comander-universal
+          path: |
+            strata-comander-*-universal.tar.gz
+            strata-comander-*-universal.zip
+            strata-comander-*-universal.sha256
+          if-no-files-found: error
+          retention-days: 30

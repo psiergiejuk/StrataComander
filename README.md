@@ -112,6 +112,25 @@ allocated: candidates are copied into a fixed 4 KB buffer (`_ed_comp[4096]`), of
   `ui_handle_click(mx, my, now)` stays as an alias with `btn = 272` so every existing self-test
   keeps working.
 
+## CI (GitHub Actions)
+
+`.github/workflows/build.yml` builds the app with the STRATA toolchain cloned straight from
+`github.com/psiergiejuk/Strata` (bootstrapped with `make bootstrap`; needs only `sh` + `awk`,
+no Python, no LLVM) and publishes artifacts:
+
+| Leg | State (measured with the published toolchain) |
+|---|---|
+| `linux-x86_64` | **builds** — ELF64, statically linked, zero libc (~882 KB); 5 self-test suites + a headless PPM render run on it |
+| `windows-x86_64` | blocked in the compiler: `windows-x86_64: __sys_time is not implemented on this target` |
+| `universal-x86_64` | blocked by the same error (the universal image embeds the Windows slice) |
+| `linux-arm64` | blocked: `linux-arm64: too many functions (>1024)` — experimental backend limit, this app has >1500 |
+
+The blocked legs are `continue-on-error` on purpose: they print the compiler's own message in the
+job summary and will start producing artifacts by themselves the moment the toolchain learns the
+missing lowering — without anyone editing the workflow. The `package` job always runs and produces
+a **universal bundle** (`strata-comander-<rev>-universal.tar.gz` + `.zip` + `SHA256SUMS`) holding
+every binary that the run actually managed to build.
+
 ## Headless Rendering & Self-Tests
 
 When `WAYLAND_DISPLAY` is not set, render headlessly to PPM or run built-in tests:
