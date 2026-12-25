@@ -25,7 +25,9 @@ buf _ops_tool_names[512]
 buf _ops_tool_cmds[2048]
 buf _ops_tmp[512]
 buf _ops_argv[64]
-buf _ops_envp[32]
+buf _ops_envp[1024]
+buf _ops_env_raw[16384]
+var g_ops_env_init: i64
 buf _ops_pipe[16]
 buf _ops_status[16]
 buf _ops_sh[16]
@@ -731,14 +733,40 @@ fn ops_load_config() -> i64 {
 
 @no_alloc
 fn _init_envp() -> i64 {
-    e0s = _ops_env0[0..64]
-    e0 = sys.slice_ptr(e0s)
-    e1s = _ops_env1[0..64]
-    e1 = sys.slice_ptr(e1s)
+    ep = _ops_envp.ptr
+    if g_ops_env_init == 1 { return ep }
+    g_ops_env_init = 1
+    pp = _ops_tmp.ptr
+    _copy_str_c(pp, "/proc/self/environ", 64)
+    fd = sys.open(pp, 0, 0)
+    if fd >= 0 {
+        raw = _ops_env_raw.ptr
+        tot = 0
+        loop tot < 16382 {
+            nr = sys.read(fd, raw + tot, 16382 - tot)
+            if nr <= 0 { break }
+            tot += nr
+        }
+        sys.close(fd)
+        arena.wr8(raw + tot, 0)
+        arena.wr8(raw + tot + 1, 0)
+        cnt = 0
+        pos = 0
+        loop pos < tot and cnt < 126 {
+            if arena.rd8(raw + pos) != 0 {
+                _wr64_ops(ep + cnt * 8, raw + pos)
+                cnt += 1
+            }
+            loop pos < tot and arena.rd8(raw + pos) != 0 { pos += 1 }
+            pos += 1
+        }
+        _wr64_ops(ep + cnt * 8, 0)
+        if cnt > 0 { return ep }
+    }
+    e0 = _ops_env0.ptr
+    e1 = _ops_env1.ptr
     _copy_str_c(e0, "PATH=/usr/local/bin:/usr/bin:/bin", 64)
-    _copy_str_c(e1, "HOME=/home/user", 64)
-    eps = _ops_envp[0..32]
-    ep = sys.slice_ptr(eps)
+    _copy_str_c(e1, "HOME=/tmp", 64)
     _wr64_ops(ep, e0)
     _wr64_ops(ep + 8, e1)
     _wr64_ops(ep + 16, 0)
