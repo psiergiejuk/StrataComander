@@ -40,6 +40,11 @@ var g_show_help, g_req_act, g_req_arg: i64
 
 @no_alloc fn ui_help_on() -> i64 = g_show_help
 
+fn ui_help_set(v: i64) -> i64 {
+    g_show_help = v
+    return g_show_help
+}
+
 @no_alloc
 fn ui_request(a: i64, arg: i64) -> i64 {
     g_req_act = a
@@ -748,6 +753,8 @@ fn _draw_sort_hdr(x: i64, y: i64, label: []u8, is_cur: i64, desc: i64, act: i64,
 
 @no_alloc
 fn _draw_tabs(p: i64, x: i64, y: i64, w: i64, tab_h: i64, active: i64, sc: i64) {
+    # keep the active tab in step with the pane before drawing it
+    nav.tabs_sync(p)
     ntab = nav.tabs_count(p)
     if ntab < 1 { ntab = 1 }
     tx = x + 2 * sc
@@ -1748,9 +1755,9 @@ fn _draw_modal(fw: i64, fh: i64, sc: i64) {
     }
     fb.fb_draw_mem(px + pad, fy, mdl.md_hint_ptr(), mdl.md_hint_len(), theme.c_text_dim(), sc)
     if cnt > 0 {
-        nx = px + pw - 210 * sc
+        nx = px + pw - 200 * sc
         nx = fb.fb_draw_i64(nx, fy, cnt, theme.c_text(), sc)
-        fb.fb_draw_str(nx, fy, " entries  Up/Down PgUp/PgDn Enter", theme.c_text_dim(), sc)
+        fb.fb_draw_str(nx, fy, " entries", theme.c_text_dim(), sc)
     }
     _draw_pill_hit(px + pw - 96 * sc, fy - 2 * sc, 26 * sc, "Esc", theme.c_key_bg(), theme.c_text_dim(), theme.c_border(), sc, 151, 0)
 }
@@ -1800,7 +1807,11 @@ fn _draw_progress(fw: i64, fh: i64, sc: i64) {
 @no_alloc
 fn _help_line(px: i64, py: i64, key: []u8, desc: []u8, sc: i64) {
     fb.fb_draw_str(px, py, key, theme.c_accent(), sc)
-    fb.fb_draw_str(px + 108 * sc, py, desc, theme.c_text(), sc)
+    # keep long key names from running into the description column
+    kx = px + 108 * sc
+    wide = px + (key.len + 1) * 8 * sc
+    if wide > kx { kx = wide }
+    fb.fb_draw_str(kx, py, desc, theme.c_text(), sc)
 }
 
 @no_alloc

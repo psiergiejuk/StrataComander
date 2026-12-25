@@ -440,8 +440,9 @@ fn v_swap_panels() -> i64 {
     tsl = _v_tmp[0..1024]
     tp = sys.slice_ptr(tsl)
     for i in 0..al { arena.wr8(tp + i, arena.rd8(a + i)) }
-    v_set_path(a, b, bl)
-    v_set_path(b, tp, al)
+    # v_set_path takes a *pane index*, not a buffer pointer
+    v_set_path(0, b, bl)
+    v_set_path(1, tp, al)
     v_refresh(0)
     v_refresh(1)
     pst.cursor[0] = bc

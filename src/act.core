@@ -525,8 +525,29 @@ fn set_list_hint_count(cnt: i64, scanned: i64) {
 fn act_hotlist_open(p: i64) -> i64 {
     ops.ops_hot_seed()
     mdl.md_open_list(MD_L_HOTLIST, "Directory hotlist", "Enter go | Esc close")
+    bp = sys.slice_ptr(_act_tmp[0..1024])
     for i in 0..ops.ops_hot_count() {
-        mdl.md_list_add_tag(ops.ops_hot_name_ptr(i), ops.ops_hot_name_len(i), i)
+        # "name    /full/path" so the list is readable at a glance
+        pos = 0
+        nl = ops.ops_hot_name_len(i)
+        if nl > 24 { nl = 24 }
+        nptr = ops.ops_hot_name_ptr(i)
+        for k in 0..nl {
+            arena.wr8(bp + pos, arena.rd8(nptr + k))
+            pos += 1
+        }
+        for k in 0..4 {
+            arena.wr8(bp + pos, 32)
+            pos += 1
+        }
+        pl = ops.ops_hot_path_len(i)
+        if pl > 100 { pl = 100 }
+        pptr = ops.ops_hot_path_ptr(i)
+        for k in 0..pl {
+            arena.wr8(bp + pos, arena.rd8(pptr + k))
+            pos += 1
+        }
+        mdl.md_list_add_tag(bp, pos, i)
     }
     g_act_dirty = 1
     return 0
@@ -1261,8 +1282,33 @@ fn act_key(kc: i64, ctrl: i64, alt: i64, shift: i64, ch: i64, p: i64) -> i64 {
         act_unpack_open(p)
         return 1
     }
+    # classic function keys now drive the planned-task engine (progress + conflicts)
+    if kc == 59 and ctrl == 0 and alt == 0 {
+        ui_shell.ui_help_toggle()
+        g_act_dirty = 1
+        return 1
+    }
+    if kc == 63 and ctrl == 0 and alt == 0 {
+        act_copy(p)
+        return 1
+    }
+    if kc == 64 and ctrl == 0 and alt == 0 {
+        act_move(p)
+        return 1
+    }
+    if kc == 65 and ctrl == 0 and alt == 0 {
+        act_mkdir_open(p)
+        return 1
+    }
+    if kc == 66 and ctrl == 0 and alt == 0 {
+        act_delete_open(p)
+        return 1
+    }
     return 0
 }
+
+@no_alloc
+fn act_modal_active() -> i64 = mdl.md_active()
 
 /// Central click/action dispatcher (ids shared with `ui_shell` hit-tests).
 @no_alloc
