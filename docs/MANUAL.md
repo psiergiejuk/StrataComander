@@ -86,7 +86,7 @@ Current build: **~690 KB**, **11 779 lines** of STRATA across 22 modules.
 | `--dump-ppm FILE` | Render one frame headlessly and write it as a binary PPM, then exit |
 | `--printwd-file FILE` | Write the active panel's directory into `FILE` (mc `-P` equivalent; written at start-up and on exit) |
 | `--self-test-r45` | 28-check engine self-test (tabs, sort, filter, masks, rename, mren, compare, diff, find, copy/delete tasks, zip/tar, hotlist, keymap, modals, du) |
-| `--self-test-ui` | 18-check end-to-end action test (drives `act_run` / `act_modal_key` and verifies the resulting files) |
+| `--self-test-ui` | 47-check end-to-end action test (drives `act_run` / `act_modal_key`, recursive delete, drives+favorites, the right-click menu and the editor, and verifies the resulting files) |
 | `--self-test-ops` | mkdir + copy + delete regression (`--left`/`--right`/`--select` required) |
 | `--self-test-mouse` | Mouse hit-testing, double-click edit, palette, quick-view, quit |
 | `--self-test-r44` | Quick-View scroll + command bar + recursive directory copy + guards |
@@ -112,6 +112,25 @@ Examples:
 ```
 
 ---
+
+## App dock (right edge)
+
+The dock is driven by two sections of `strcomander.toml`: `[apps]` (label = command for
+`/bin/sh -c`) and `[app_icons]` (label = path to a PNG icon). Click a tile to launch, hover to
+see the label, click `+` for the in-app three-step wizard (name → command → icon path) which
+saves straight into the config, right-click a tile to remove it (config rewritten, other
+sections untouched). Icons are decoded once per load; a missing file falls back to a letter tile.
+Up to 16 entries.
+
+## Editor (F4) — keys
+
+`Tab` completes (static STRATA words + identifiers from the current file), `Up/Down` move the
+selection, `Enter` accepts or breaks the line with auto-indent (keeps the indent, +4 spaces after
+`{`), `Esc` closes the list first and the editor second, `Home/End` jump within the line, `Delete`
+removes the character under the cursor, and a **left click places the cursor** at the clicked line
+and column. `Ctrl+S` saves, the header shows `[MODIFIED]` and the status bar shows `Ln / Col` and
+the byte count.
+
 
 ## 4. Screen layout
 
@@ -508,7 +527,7 @@ Every capability has a headless test; all of them run without a display.
 # note: --self-test-ops and --self-test-r44 copy into the --right directory and
 # therefore need it to be empty (they abort with FAIL if the target exists)
 ./build/strata-comander --self-test-r45        # 28 engine checks
-./build/strata-comander --self-test-ui         # 33 end-to-end action checks
+./build/strata-comander --self-test-ui         # 47 end-to-end action checks
 ./build/strata-comander --self-test-mouse --left tests --right tests
 ./build/strata-comander --self-test-ops --left /tmp/l --right /tmp/r --select demo.txt
 ./build/strata-comander --self-test-r44 --left /tmp/src --right /tmp/dst --select long.txt
@@ -529,10 +548,13 @@ The one-shot runner `tests/run-self-tests.sh` creates the fixtures
 (a 150-line `long.txt` and a `copy_src/` tree for `--self-test-r44`, scratch
 directories for the others) and runs all five suites.
 
-`--self-test-ui` performs **33** checks (the summary line lists the areas) — including
+`--self-test-ui` performs **47** checks (the summary line lists the areas) — including
 entering a zip with `Enter`, extracting a member with `Enter`, walking up with `Backspace`,
-descending into a member folder, and decoding both `text/uri-list` and CRLF clipboard
-payloads.
+descending into a member folder, decoding both `text/uri-list` and CRLF clipboard
+payloads, recursive directory deletion, `Ctrl+F1`/`Ctrl+F2` drives+favorites, the right-click
+*File actions* menu (8 entries, rename prompt, QuickView return, no menu outside a row) and
+the editor (Tab completion over identifiers from the file, accepting a suggestion, auto-indent,
+pixel→line/column mapping for clicks).
 `--self-test-r45` (src/stest.core) works on module APIs and fake filesystems under
 `/tmp/sc_r45`; `--self-test-ui` (src/uitest.core) starts with a clean `/tmp/sc_ui`, then
 drives the real action layer — opening tabs, clicking sort, renaming through the modal,

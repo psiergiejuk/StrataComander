@@ -1,0 +1,456 @@
+//! Dock aplikacji użytkownika (prawa krawędź okna).
+//! Źródłem prawdy jest `strcomander.toml` (ścieżka względna, jak dla reszty configu):
+//!
+//!     [apps]
+//!     "Edytor"  = "gedit"
+//!     "Git log" = "git log --oneline -20"
+//!
+//!     [app_icons]
+//!     "Edytor"  = "/usr/share/icons/gedit.png"
+//!
+//! Klucz = etykieta (podpowiedź po najechaniu), wartość w [apps] = komenda dla `/bin/sh -c`.
+//! Ikona to ścieżka PNG; brak wpisu albo zły plik = rysowana litera na kolorowym tle.
+//! Maks. 16 pozycji, zero heapu — wszystko w stałych buforach.
+
+import std.arena
+import std.file
+import std.image
+import std.sys
+import ops
+
+const APPS_MAX = 16
+const APPS_NAME_MAX = 40
+const APPS_CMD_MAX = 160
+const APPS_ICON_MAX = 256
+
+buf _apps_names[640]
+buf _apps_cmds[2560]
+buf _apps_icons[4096]
+buf _apps_cfg[16384]
+buf _apps_out[24576]
+buf _apps_path[256]
+
+table app_ent[16] {
+    name_len: i64
+    cmd_len: i64
+    icon_len: i64
+    icon_ok: i64
+    img: i64
+}
+
+var g_apps_cnt, g_apps_loaded, g_apps_path_len: i64
+
+@no_alloc fn apps_count() -> i64 = g_apps_cnt
+@no_alloc fn apps_name_ptr(i: i64) -> i64 = _apps_names.ptr + i * APPS_NAME_MAX
+@no_alloc fn apps_cmd_ptr(i: i64) -> i64 = _apps_cmds.ptr + i * APPS_CMD_MAX
+@no_alloc fn apps_icon_path(i: i64) -> i64 = _apps_icons.ptr + i * APPS_ICON_MAX
+@no_alloc fn apps_name_len(i: i64) -> i64 = app_ent.name_len[i]
+@no_alloc fn apps_cmd_len(i: i64) -> i64 = app_ent.cmd_len[i]
+@no_alloc fn apps_icon_len(i: i64) -> i64 = app_ent.icon_len[i]
+@no_alloc fn apps_icon_ok(i: i64) -> i64 = app_ent.icon_ok[i]
+
+# Ścieżka configu. Domyślnie "strcomander.toml" (jak reszta modułów), ale można ją
+# podmienić — self-testy pracują wtedy na własnym pliku i nie ruszają prawdziwego.
+fn apps_set_cfg_path(ptr: i64, n: i64) -> i64 {
+    if n > 255 { n = 255 }
+    for i in 0..n { arena.wr8(_apps_path.ptr + i, arena.rd8(ptr + i)) }
+    arena.wr8(_apps_path.ptr + n, 0)
+    g_apps_path_len = n
+    g_apps_loaded = 0
+    return 0
+}
+
+fn apps_set_cfg_path_s(s: []u8) -> i64 {
+    ap = sys.slice_ptr(s)
+    return apps_set_cfg_path(ap, s.len)
+}
+
+@no_alloc
+fn _ap_cfg() -> i64 {
+    if g_apps_path_len == 0 { _ap_default_path() }
+    return g_apps_path_len
+}
+
+fn _ap_default_path() -> i64 {
+    s = "strcomander.toml"
+    for i in 0..s.len { arena.wr8(_apps_path.ptr + i, s[i]) }
+    arena.wr8(_apps_path.ptr + s.len, 0)
+    g_apps_path_len = s.len
+    return g_apps_path_len
+}
+
+# ---------------------------------------------------------------------------
+# Porównania i kopiowanie
+# ---------------------------------------------------------------------------
+
+@no_alloc
+fn _ap_eq2(p: i64, n: i64, q: i64, m: i64) -> i64 {
+    if n != m { return 0 }
+    for i in 0..n {
+        if arena.rd8(p + i) != arena.rd8(q + i) { return 0 }
+    }
+    return 1
+}
+
+@no_alloc
+fn _ap_lit(p: i64, n: i64, s: []u8) -> i64 {
+    if n != s.len { return 0 }
+    for i in 0..n {
+        if arena.rd8(p + i) != s[i] { return 0 }
+    }
+    return 1
+}
+
+# kopiuje n bajtów do slotu (cudzysłowy zamieniane na apostrof, żeby nie psuć TOML),
+# zwraca długość, zawsze kończy zerem
+@no_alloc
+fn _ap_store(dst: i64, cap: i64, src: i64, n: i64) -> i64 {
+    if n > cap - 1 { n = cap - 1 }
+    if n < 0 { n = 0 }
+    for i in 0..n {
+        c = arena.rd8(src + i)
+        if c == 34 { c = 39 }
+        if c == 10 or c == 13 { c = 32 }
+        arena.wr8(dst + i, c)
+    }
+    arena.wr8(dst + n, 0)
+    return n
+}
+
+@no_alloc
+fn _cp_slot(dst: i64, src: i64, n: i64) -> i64 {
+    for i in 0..n {
+        arena.wr8(dst + i, arena.rd8(src + i))
+    }
+    return 0
+}
+
+@no_alloc
+fn _ap_emit(dst: i64, at: i64, src: i64, n: i64) -> i64 {
+    for i in 0..n {
+        arena.wr8(dst + at + i, arena.rd8(src + i))
+    }
+    return at + n
+}
+
+@no_alloc
+fn _ap_putc(dst: i64, at: i64, ch: i64) -> i64 {
+    arena.wr8(dst + at, ch)
+    return at + 1
+}
+
+@no_alloc
+fn _ap_puts(dst: i64, at: i64, s: []u8) -> i64 {
+    for i in 0..s.len {
+        arena.wr8(dst + at + i, s[i])
+    }
+    return at + s.len
+}
+
+# zwraca (offset<<32)|len po przycięciu białych znaków
+@no_alloc
+fn _ap_trim(p: i64, n: i64) -> i64 {
+    if n < 0 { n = 0 }
+    a = 0
+    loop a < n {
+        c = arena.rd8(p + a)
+        if c != 32 and c != 9 { break }
+        a += 1
+    }
+    b = n
+    loop b > a {
+        c = arena.rd8(p + b - 1)
+        if c != 32 and c != 9 and c != 10 and c != 13 { break }
+        b -= 1
+    }
+    return (a << 40) | (b - a)
+}
+
+# normalizuje klucz/wartość: przycina białe znaki po bokach, potem zdejmuje cudzysłowy
+@no_alloc
+fn _ap_unquote(off: i64, ln: i64) -> i64 {
+    cp = _apps_cfg.ptr
+    a = off
+    b = off + ln
+    loop a < b {
+        c = arena.rd8(cp + a)
+        if c != 32 and c != 9 { break }
+        a += 1
+    }
+    loop b > a {
+        c = arena.rd8(cp + b - 1)
+        if c != 32 and c != 9 and c != 10 and c != 13 { break }
+        b -= 1
+    }
+    if b - a >= 2 and arena.rd8(cp + a) == 34 and arena.rd8(cp + b - 1) == 34 {
+        a += 1
+        b -= 1
+    }
+    return (a << 40) | (b - a)
+}
+
+@no_alloc
+fn _ap_find(p: i64, n: i64) -> i64 {
+    for i in 0..g_apps_cnt {
+        if _ap_eq2(p, n, apps_name_ptr(i), app_ent.name_len[i]) == 1 { return i }
+    }
+    return -1
+}
+
+@no_alloc
+fn _ap_new_slot() -> i64 {
+    if g_apps_cnt >= APPS_MAX { return -1 }
+    i = g_apps_cnt
+    g_apps_cnt += 1
+    app_ent.name_len[i] = 0
+    app_ent.cmd_len[i] = 0
+    app_ent.icon_len[i] = 0
+    app_ent.icon_ok[i] = 0
+    app_ent.img[i] = 0
+    return i
+}
+
+# ---------------------------------------------------------------------------
+# Wczytywanie
+# ---------------------------------------------------------------------------
+
+fn apps_load() -> i64 {
+    if g_apps_loaded == 1 { return g_apps_cnt }
+    g_apps_loaded = 1
+    g_apps_cnt = 0
+    for i in 0..APPS_MAX {
+        app_ent.name_len[i] = 0
+        app_ent.cmd_len[i] = 0
+        app_ent.icon_len[i] = 0
+        app_ent.icon_ok[i] = 0
+        app_ent.img[i] = 0
+    }
+    bp = _apps_cfg.ptr
+    pl = _ap_cfg()
+    rd = file.read_all(_apps_path[0..pl], bp, 16000)
+    if rd <= 0 { return 0 }
+    sec = 0
+    pos = 0
+    loop pos < rd {
+        ls = pos
+        loop pos < rd and arena.rd8(bp + pos) != 10 { pos += 1 }
+        le = pos
+        if pos < rd { pos += 1 }
+        t = _ap_trim(bp + ls, le - ls)
+        off = (t >> 40) + ls
+        tl = t & 1099511627775
+        if tl <= 0 { continue }
+        p = bp + off
+        if arena.rd8(p) == 35 { continue }
+        if arena.rd8(p) == 91 {
+            sec = 0
+            if _ap_lit(p, tl, "[apps]") == 1 { sec = 1 }
+            else if _ap_lit(p, tl, "[app_icons]") == 1 { sec = 2 }
+            continue
+        }
+        if sec == 0 { continue }
+        eq = -1
+        j = 0
+        loop j < tl {
+            if arena.rd8(p + j) == 61 { eq = j; break }
+            j += 1
+        }
+        if eq <= 0 { continue }
+        k = _ap_unquote(off, eq)
+        koff = k >> 40
+        klen = k & 1099511627775
+        v = _ap_unquote(off + eq + 1, tl - eq - 1)
+        voff = v >> 40
+        vlen = v & 1099511627775
+        if klen <= 0 or vlen <= 0 { continue }
+        slot = _ap_find(bp + koff, klen)
+        if slot < 0 { slot = _ap_new_slot() }
+        if slot < 0 { continue }
+        app_ent.name_len[slot] = _ap_store(apps_name_ptr(slot), APPS_NAME_MAX, bp + koff, klen)
+        if sec == 1 {
+            app_ent.cmd_len[slot] = _ap_store(apps_cmd_ptr(slot), APPS_CMD_MAX, bp + voff, vlen)
+        } else {
+            app_ent.icon_len[slot] = _ap_store(apps_icon_path(slot), APPS_ICON_MAX, bp + voff, vlen)
+        }
+    }
+    # usuń wpisy bez komendy (np. sama ikona bez [apps]) i zdekoduj ikony
+    kept = 0
+    for i in 0..g_apps_cnt {
+        if app_ent.cmd_len[i] > 0 {
+            if kept != i {
+                app_ent.name_len[kept] = app_ent.name_len[i]
+                app_ent.cmd_len[kept] = app_ent.cmd_len[i]
+                app_ent.icon_len[kept] = app_ent.icon_len[i]
+                _cp_slot(apps_name_ptr(kept), apps_name_ptr(i), APPS_NAME_MAX)
+                _cp_slot(apps_cmd_ptr(kept), apps_cmd_ptr(i), APPS_CMD_MAX)
+                _cp_slot(apps_icon_path(kept), apps_icon_path(i), APPS_ICON_MAX)
+            }
+            kept += 1
+        }
+    }
+    g_apps_cnt = kept
+    for i in 0..g_apps_cnt {
+        app_ent.icon_ok[i] = 0
+        app_ent.img[i] = 0
+        if app_ent.icon_len[i] > 2 {
+            il = app_ent.icon_len[i]
+            io = i * APPS_ICON_MAX
+            h = image.load(_apps_icons[io..io + il])
+            if h != 0 {
+                app_ent.img[i] = h
+                app_ent.icon_ok[i] = 1
+            }
+        }
+    }
+    return g_apps_cnt
+}
+
+# ---------------------------------------------------------------------------
+# Zapis: sekcje [apps] i [app_icons] są przepisywane z pamięci, resztę pliku
+# zostawiamy linia w linię. Wpisy spoza tych sekcji nie giną.
+# ---------------------------------------------------------------------------
+
+@no_alloc
+fn _ap_write_apps(op: i64, out: i64) -> i64 {
+    for i in 0..g_apps_cnt {
+        if app_ent.name_len[i] > 0 and app_ent.cmd_len[i] > 0 {
+            out = _ap_putc(op, out, 34)
+            out = _ap_emit(op, out, apps_name_ptr(i), app_ent.name_len[i])
+            out = _ap_putc(op, out, 34)
+            out = _ap_puts(op, out, " = \"")
+            out = _ap_emit(op, out, apps_cmd_ptr(i), app_ent.cmd_len[i])
+            out = _ap_puts(op, out, "\"\n")
+        }
+    }
+    return out
+}
+
+@no_alloc
+fn _ap_write_icons(op: i64, out: i64) -> i64 {
+    for i in 0..g_apps_cnt {
+        if app_ent.name_len[i] > 0 and app_ent.icon_len[i] > 0 {
+            out = _ap_putc(op, out, 34)
+            out = _ap_emit(op, out, apps_name_ptr(i), app_ent.name_len[i])
+            out = _ap_putc(op, out, 34)
+            out = _ap_puts(op, out, " = \"")
+            out = _ap_emit(op, out, apps_icon_path(i), app_ent.icon_len[i])
+            out = _ap_puts(op, out, "\"\n")
+        }
+    }
+    return out
+}
+
+fn apps_save() -> i64 {
+    bp = _apps_cfg.ptr
+    pl = _ap_cfg()
+    rd = file.read_all(_apps_path[0..pl], bp, 16000)
+    op = _apps_out.ptr
+    out = 0
+    if rd > 0 {
+        cur = 0
+        seen_a = 0
+        seen_i = 0
+        pos = 0
+        loop pos < rd {
+            ls = pos
+            loop pos < rd and arena.rd8(bp + pos) != 10 { pos += 1 }
+            if pos < rd { pos += 1 }
+            ln = pos - ls
+            t = _ap_trim(bp + ls, ln)
+            toff = (t >> 40) + ls
+            tl = t & 1099511627775
+            nh = -1
+            if tl > 0 and arena.rd8(bp + toff) == 91 {
+                nh = 0
+                if _ap_lit(bp + toff, tl, "[apps]") == 1 { nh = 1 }
+                else if _ap_lit(bp + toff, tl, "[app_icons]") == 1 { nh = 2 }
+            }
+            if nh >= 0 {
+                # domknij poprzednią zarządzaną sekcję, potem wypisz nagłówek
+                if cur == 1 { out = _ap_write_apps(op, out) }
+                if cur == 2 { out = _ap_write_icons(op, out) }
+                out = _ap_emit(op, out, bp + ls, ln)
+                cur = nh
+                if nh == 1 { seen_a = 1 }
+                if nh == 2 { seen_i = 1 }
+            } else if cur == 1 or cur == 2 {
+                # stara treść zarządzanej sekcji — pomijamy, wpisy idą z pamięci
+            } else {
+                out = _ap_emit(op, out, bp + ls, ln)
+            }
+        }
+        if cur == 1 { out = _ap_write_apps(op, out) }
+        if cur == 2 { out = _ap_write_icons(op, out) }
+        if seen_a == 0 {
+            out = _ap_puts(op, out, "\n[apps]\n")
+            out = _ap_write_apps(op, out)
+        }
+        if seen_i == 0 {
+            out = _ap_puts(op, out, "\n[app_icons]\n")
+            out = _ap_write_icons(op, out)
+        }
+    } else {
+        out = _ap_puts(op, out, "[apps]\n")
+        out = _ap_write_apps(op, out)
+        out = _ap_puts(op, out, "\n[app_icons]\n")
+        out = _ap_write_icons(op, out)
+    }
+    if out <= 0 or out >= 24000 { return -1 }
+    pl = _ap_cfg()
+    return file.write_text(_apps_path[0..pl], _apps_out[0..out])
+}
+
+# ---------------------------------------------------------------------------
+# Publiczne API
+# ---------------------------------------------------------------------------
+
+# Dodaj albo nadpisz pozycję (klucz = nazwa) i zapisz config. Zwraca indeks lub -1.
+fn apps_add(name_ptr: i64, name_len: i64, cmd_ptr: i64, cmd_len: i64, icon_ptr: i64, icon_len: i64) -> i64 {
+    apps_load()
+    if name_len <= 0 or cmd_len <= 0 { return -1 }
+    slot = _ap_find(name_ptr, name_len)
+    if slot < 0 { slot = _ap_new_slot() }
+    if slot < 0 { return -1 }
+    app_ent.name_len[slot] = _ap_store(apps_name_ptr(slot), APPS_NAME_MAX, name_ptr, name_len)
+    app_ent.cmd_len[slot] = _ap_store(apps_cmd_ptr(slot), APPS_CMD_MAX, cmd_ptr, cmd_len)
+    app_ent.icon_len[slot] = _ap_store(apps_icon_path(slot), APPS_ICON_MAX, icon_ptr, icon_len)
+    apps_save()
+    g_apps_loaded = 0
+    apps_load()
+    return slot
+}
+
+fn apps_del(idx: i64) -> i64 {
+    apps_load()
+    if idx < 0 or idx >= g_apps_cnt { return -1 }
+    i = idx
+    loop i + 1 < g_apps_cnt {
+        app_ent.name_len[i] = app_ent.name_len[i + 1]
+        app_ent.cmd_len[i] = app_ent.cmd_len[i + 1]
+        app_ent.icon_len[i] = app_ent.icon_len[i + 1]
+        _cp_slot(apps_name_ptr(i), apps_name_ptr(i + 1), APPS_NAME_MAX)
+        _cp_slot(apps_cmd_ptr(i), apps_cmd_ptr(i + 1), APPS_CMD_MAX)
+        _cp_slot(apps_icon_path(i), apps_icon_path(i + 1), APPS_ICON_MAX)
+        i += 1
+    }
+    g_apps_cnt -= 1
+    app_ent.name_len[g_apps_cnt] = 0
+    app_ent.cmd_len[g_apps_cnt] = 0
+    app_ent.icon_len[g_apps_cnt] = 0
+    apps_save()
+    g_apps_loaded = 0
+    apps_load()
+    return 0
+}
+
+# Uruchom wpis: /bin/sh -c <komenda>, odłączone (podwójny fork), bez blokowania UI.
+fn apps_launch(idx: i64) -> i64 {
+    apps_load()
+    if idx < 0 or idx >= g_apps_cnt { return -1 }
+    if app_ent.cmd_len[idx] <= 0 { return -1 }
+    return ops.ops_spawn_detached(apps_cmd_ptr(idx))
+}
+
+@no_alloc fn apps_icon_w(i: i64) -> i64 = image.width(app_ent.img[i])
+@no_alloc fn apps_icon_h(i: i64) -> i64 = image.height(app_ent.img[i])
+@no_alloc fn apps_icon_px(i: i64) -> i64 = image.pixels_ptr(app_ent.img[i])

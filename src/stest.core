@@ -302,6 +302,7 @@ fn stest_r45() -> i64 {
     _st_chk(22, ok_tar)
 
     # 11. hotlist + user menu config parsing
+    ops.ops_hot_set_persist(0)
     ops.ops_hot_add(sys.slice_ptr(_st_p[0..1024]), fmt.finish_cstr(_st_p.ptr, 1024, fmt.put_str(_st_p.ptr, 1024, 0, "testdir")), sys.slice_ptr(_st_q[0..1024]), fmt.finish_cstr(_st_q.ptr, 1024, fmt.put_str(_st_q.ptr, 1024, 0, "/tmp/sc_r45/a")))
     ok_hot = 0
     if ops.ops_hot_count() >= 1 and ops.ops_hot_path_len(0) > 0 { ok_hot = 1 }

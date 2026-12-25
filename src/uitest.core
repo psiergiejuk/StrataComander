@@ -15,9 +15,12 @@ import std.fmt
 import std.fs
 import std.sys
 import act
+import apps
+import editor
 import arch
 import mdl
 import nav
+import remote
 import task
 import ui_shell
 import vfs
@@ -28,7 +31,33 @@ buf _ut_a[1024]
 buf _ut_b[1024]
 buf _ut_c[1024]
 buf _ut_d[64]
+buf _ut_cfg_lit[32]
 var g_ut_dl: i64
+
+fn _ut_cfg_seed() -> i64 {
+    p = "/tmp/sc_ui/apps_test.toml"
+    for i in 0..p.len { arena.wr8(_ut_cfg_lit.ptr + i, p[i]) }
+    return p.len
+}
+
+fn _ut_has(p: i64, n: i64, lit: []u8) -> i64 {
+    if n <= 0 or lit.len == 0 or lit.len > n { return 0 }
+    i = 0
+    loop i + lit.len <= n {
+        hit = 1
+        k = 0
+        loop k < lit.len {
+            if arena.rd8(p + i + k) != lit[k] {
+                hit = 0
+                break
+            }
+            k += 1
+        }
+        if hit == 1 { return 1 }
+        i += 1
+    }
+    return 0
+}
 
 @no_alloc
 fn _ut_chk(id: i64, ok: i64) -> i64 {
@@ -461,8 +490,120 @@ fn stest_ui() -> i64 {
     if rq == 0 and mdl.md_active() == 0 { ok_m4 = 1 }
     _ut_chk(39, ok_m4)
 
+    # 40-47. Edytor w stylu gedit: Tab = podpowiedzi, auto-indent, Home/End, klik = kursor.
+    _ut_put("/tmp/sc_ui/l", "edt.core", "fn alpha_one() {\n    var alphabet: i64\n")
+    _ut_set(0, "/tmp/sc_ui/l")
+    vfs.v_select_by_name(0, "edt.core")
+    ok_e0 = 0
+    if editor.ed_open_selected(0) >= 0 { ok_e0 = 1 }
+    _ut_chk(40, ok_e0)
+    editor.ed_set_cursor(3, 1)
+    editor.ed_insert_ch(97)
+    editor.ed_insert_ch(108)
+    editor.ed_tab()
+    ok_e1 = 0
+    if editor.ed_comp_on() == 1 and editor.ed_comp_cnt() >= 2 { ok_e1 = 1 }
+    _ut_chk(41, ok_e1)
+    ok_e2 = 0
+    if editor.ed_comp_item_len(0) == 9 and _ut_cstr_eq(editor.ed_comp_item_ptr(0), 9, "alpha_one") == 1 { ok_e2 = 1 }
+    _ut_chk(42, ok_e2)
+    editor.ed_comp_accept()
+    ok_e3 = 0
+    if editor.ed_comp_on() == 0 and editor.ed_meta(8) == 10 { ok_e3 = 1 }
+    _ut_chk(43, ok_e3)
+    ok_e4 = 0
+    ecur = editor.ed_meta(1)
+    if ecur >= 9 and _ut_cstr_eq(editor.ed_ptr() + ecur - 9, 9, "alpha_one") == 1 { ok_e4 = 1 }
+    _ut_chk(44, ok_e4)
+    editor.ed_set_cursor(2, 1)
+    editor.ed_end()
+    editor.ed_newline()
+    ok_e5 = 0
+    if editor.ed_meta(7) == 3 and editor.ed_meta(8) == 5 { ok_e5 = 1 }
+    _ut_chk(45, ok_e5)
+    ui_shell.ui_ed_rect_set(100, 100, 800, 600, 1)
+    cell = ui_shell.ui_ed_cell(100 + 58 + 8 * 3, 100 + 36 + 19 * 2)
+    ok_e6 = 0
+    if cell == 3 * 4096 + 4 { ok_e6 = 1 }
+    _ut_chk(46, ok_e6)
+    ok_e7 = 0
+    if ui_shell.ui_ed_cell(100 + 58, 105) == -1 and ui_shell.ui_ed_cell(100 + 58, 690) == -1 { ok_e7 = 1 }
+    _ut_chk(47, ok_e7)
+    ui_shell.ui_set_mode(0)
+    editor.ed_comp_close()
+
+    # 48-51. FTP & SCP remote VFS: URL parsing, PASV reply parsing, ls -la / LIST parsing, Ctrl+N prompt
+    u1 = "ftp://bob:secret@127.0.0.1:2121/pub/files"
+    ul1 = _ut_copy_into(_ut_a.ptr, u1)
+    ok_r1 = 0
+    if remote.rem_parse_url(_ut_a.ptr, ul1) == 1 and remote.rem_port() == 2121 and _ut_cstr_eq(remote.rem_host_ptr(), remote.rem_host_len(), "127.0.0.1") == 1 and _ut_cstr_eq(remote.rem_dir_ptr(), remote.rem_dir_len(), "/pub/files") == 1 { ok_r1 = 1 }
+    _ut_chk(48, ok_r1)
+    u2 = "scp://alice@server.local:2222/var/www"
+    ul2 = _ut_copy_into(_ut_a.ptr, u2)
+    ok_r2 = 0
+    if remote.rem_parse_url(_ut_a.ptr, ul2) == 2 and remote.rem_port() == 2222 and _ut_cstr_eq(remote.rem_host_ptr(), remote.rem_host_len(), "server.local") == 1 and _ut_cstr_eq(remote.rem_dir_ptr(), remote.rem_dir_len(), "/var/www") == 1 { ok_r2 = 1 }
+    _ut_chk(49, ok_r2)
+    pv = "227 Entering Passive Mode (127,0,0,1,8,41).\r\n"
+    pvl = _ut_copy_into(_ut_a.ptr, pv)
+    ok_r3 = 0
+    if remote.rem_parse_pasv(_ut_a.ptr, pvl) == 1 and remote.rem_pasv_port() == 2089 { ok_r3 = 1 }
+    _ut_chk(50, ok_r3)
+    ls_out = "total 12\ndrwxr-xr-x 2 root root 4096 Dec 25 22:00 docs\n-rw-r--r-- 1 root root 1234 Dec 25 22:01 hello world.txt\n"
+    lsl = _ut_copy_into(_ut_a.ptr, ls_out)
+    rcnt = remote.rem_parse_ls(_ut_a.ptr, lsl)
+    ok_r4 = 0
+    if rcnt == 2 and remote.rem_isdir(0) == 1 and _ut_cstr_eq(remote.rem_name_ptr(0), remote.rem_name_len(0), "docs") == 1 and remote.rem_isdir(1) == 0 and remote.rem_size(1) == 1234 and _ut_cstr_eq(remote.rem_name_ptr(1), remote.rem_name_len(1), "hello world.txt") == 1 { ok_r4 = 1 }
+    _ut_chk(51, ok_r4)
+    remote.rem_disconnect()
+    # Ctrl+N opens Connect FTP / SCP prompt
+    act.act_key(49, 1, 0, 0, 0, 0)
+    ok_r5 = 0
+    if mdl.md_active() == 1 and mdl.md_sub() == mdl.MD_P_CONNECT { ok_r5 = 1 }
+    mdl.md_close()
+    _ut_chk(52, ok_r5)
+
+    # 53-60. Dock aplikacji: własny config, ikony PNG, zapas literą, dodawanie i usuwanie wpisów.
+    _ut_put("/tmp/sc_ui", "apps_test.toml", "[apps]\n\"Term\" = \"foot\"\n\"Git\" = \"git log\"\n\n[app_icons]\n\"Term\" = \"icons/terminal.png\"\n\"Git\" = \"icons/nope.png\"\n")
+    _ut_cfg_seed()
+    apps.apps_set_cfg_path(_ut_cfg_lit.ptr, 25)
+    cnt_ap = apps.apps_load()
+    ok_a = 0
+    if cnt_ap == 2 { ok_a = 1 }
+    _ut_chk(53, ok_a)
+    ok_a2 = 0
+    if apps.apps_name_len(0) == 4 and apps.apps_cmd_len(0) == 4 { ok_a2 = 1 }
+    _ut_chk(54, ok_a2)
+    ok_a3 = 0
+    if apps.apps_icon_ok(0) == 1 and apps.apps_icon_w(0) > 0 { ok_a3 = 1 }
+    _ut_chk(55, ok_a3)
+    ok_a4 = 0
+    if apps.apps_icon_ok(1) == 0 { ok_a4 = 1 }
+    _ut_chk(56, ok_a4)
+    name_b = "Edit2"
+    cmd_b = "nano"
+    icon_none = ""
+    apps.apps_add(sys.slice_ptr(name_b), 5, sys.slice_ptr(cmd_b), 4, sys.slice_ptr(icon_none), 0)
+    ok_a5 = 0
+    if apps.apps_count() == 3 { ok_a5 = 1 }
+    _ut_chk(57, ok_a5)
+    rd_b = file.read_all(_ut_cfg_lit[0..25], _ut_a.ptr, 4000)
+    ok_a6 = 0
+    if rd_b > 0 and _ut_has(_ut_a.ptr, rd_b, "\"Edit2\" = \"nano\"") == 1 { ok_a6 = 1 }
+    _ut_chk(58, ok_a6)
+    apps.apps_del(2)
+    rd_b = file.read_all(_ut_cfg_lit[0..25], _ut_a.ptr, 4000)
+    ok_a7 = 0
+    if apps.apps_count() == 2 and _ut_has(_ut_a.ptr, rd_b, "Edit2") == 0 { ok_a7 = 1 }
+    if _ut_has(_ut_a.ptr, rd_b, "\"Term\" = \"icons/terminal.png\"") == 0 { ok_a7 = 0 }
+    _ut_chk(59, ok_a7)
+    ok_a8 = 0
+    if apps.apps_launch(9) == -1 { ok_a8 = 1 }
+    _ut_chk(60, ok_a8)
+    apps.apps_set_cfg_path_s("strcomander.toml")
+    apps.apps_load()
+
     if g_ut_fail == 0 {
-        print("self-test-ui: PASS (tabs + sort + hidden + swap + sync + filter + rename + mkdir + delete-tree + copy + insert + archive-vfs + find + compare + mask + nested + clipboard + right-pane + drives + context-menu)")
+        print("self-test-ui: PASS (tabs + sort + hidden + swap + sync + filter + rename + mkdir + delete-tree + copy + insert + archive-vfs + find + compare + mask + nested + clipboard + right-pane + drives + context-menu + editor-completion + ftp-scp + apps-dock)")
         return 0
     }
     print("self-test-ui: FAIL")

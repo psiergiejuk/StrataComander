@@ -37,6 +37,7 @@ table pst[2] {
     amode: i64
     aprefix_len: i64
     areal_len: i64
+    rmode: i64
 }
 
 buf _v_path[1024]
@@ -833,6 +834,96 @@ fn _swap_ent(a: i64, b: i64) {
     ents.dusz[b] = t
 }
 
+@no_alloc fn v_rem_on(p: i64) -> i64 = pst.rmode[p]
+
+/// Enters or refreshes remote VFS mode (1=FTP, 2=SCP) on pane `p`.
+fn v_rem_begin(p: i64, proto: i64, url_ptr: i64, url_len: i64) -> i64 {
+    if pst.amode[p] == 1 { v_arch_exit(p) }
+    if pst.rmode[p] == 0 {
+        rp = _v_areal_ptr(p)
+        pst.areal_len[p] = v_copy_path(p, rp, 1000)
+    }
+    pst.rmode[p] = proto
+    v_set_path_ptr(p, url_ptr, url_len)
+    base = p * 1024
+    nb = _v_nbase(p)
+    arena.wr8(nb, 46)
+    arena.wr8(nb + 1, 46)
+    arena.wr8(nb + 2, 0)
+    ents.name_off[base] = 0
+    ents.name_len[base] = 2
+    ents.size[base] = 0
+    ents.mtime[base] = 0
+    ents.kind[base] = 1
+    ents.selected[base] = 0
+    ents.dusz[base] = 0
+    pst.count[p] = 1
+    pst.dir_cnt[p] = 0
+    pst.file_cnt[p] = 0
+    pst.max_sz[p] = 1
+    pst.total_sz[p] = 0
+    pst.sel_cnt[p] = 0
+    pst.sel_sz[p] = 0
+    pst.has_strata_toml[p] = 0
+    return 1
+}
+
+@no_alloc
+fn v_rem_push(p: i64, np: i64, nl: i64, sz: i64, isdir: i64) -> i64 {
+    cnt = pst.count[p]
+    if cnt >= 1020 or nl <= 0 { return 0 }
+    base = p * 1024
+    nb = _v_nbase(p)
+    npos = 3
+    if cnt > 1 {
+        prev = base + cnt - 1
+        npos = ents.name_off[prev] + ents.name_len[prev] + 1
+    }
+    if npos + nl + 1 >= 32700 { return 0 }
+    for i in 0..nl { arena.wr8(nb + npos + i, arena.rd8(np + i)) }
+    arena.wr8(nb + npos + nl, 0)
+    slot = base + cnt
+    ents.name_off[slot] = npos
+    ents.name_len[slot] = nl
+    ents.size[slot] = sz
+    ents.mtime[slot] = 0
+    ents.selected[slot] = 0
+    ents.dusz[slot] = 0
+    if isdir == 1 {
+        ents.kind[slot] = 1
+        pst.dir_cnt[p] = pst.dir_cnt[p] + 1
+    } else {
+        ents.kind[slot] = 0
+        pst.file_cnt[p] = pst.file_cnt[p] + 1
+        pst.total_sz[p] = pst.total_sz[p] + sz
+        if sz > pst.max_sz[p] { pst.max_sz[p] = sz }
+    }
+    pst.count[p] = cnt + 1
+    return 1
+}
+
+fn v_rem_finish(p: i64) -> i64 {
+    cnt = pst.count[p]
+    if pst.cursor[p] >= cnt { pst.cursor[p] = cnt - 1 }
+    if pst.cursor[p] < 0 { pst.cursor[p] = 0 }
+    if pst.scroll[p] > pst.cursor[p] { pst.scroll[p] = pst.cursor[p] }
+    return cnt
+}
+
+/// Leaves remote browsing and restores the previous local directory.
+fn v_rem_exit(p: i64) -> i64 {
+    if pst.rmode[p] == 0 { return 0 }
+    pst.rmode[p] = 0
+    rp = _v_areal_ptr(p)
+    rl = pst.areal_len[p]
+    if rl > 0 { v_set_path(p, rp, rl) }
+    pst.cursor[p] = 0
+    pst.scroll[p] = 0
+    pst.filter_len[p] = 0
+    v_refresh(p)
+    return 1
+}
+
 @no_alloc
 @no_alloc fn v_arch_on(p: i64) -> i64 = pst.amode[p]
 @no_alloc fn v_arch_prefix_len(p: i64) -> i64 = pst.aprefix_len[p]
@@ -1084,6 +1175,7 @@ fn _v_arch_list(p: i64) -> i64 {
 
 fn v_refresh(p: i64) -> i64 {
     if pst.amode[p] == 1 { return _v_arch_list(p) }
+    if pst.rmode[p] != 0 { return pst.count[p] }
     base = p * 1024
     nb = _v_nbase(p)
     pp = _v_pptr(p)

@@ -98,6 +98,10 @@ fn _m(ctrl: i64, alt: i64, shift: i64) -> i64 {
     if kc == 34 and c == 1 and a == 0 { return 1 }
     return 0
 }
+@no_alloc fn k_connect(kc: i64, c: i64, a: i64, s: i64) -> i64 {
+    if kc == 49 and c == 1 and a == 0 and s == 0 { return 1 }
+    return 0
+}
 @no_alloc fn k_console(kc: i64, c: i64, a: i64, s: i64) -> i64 {
     if kc == 24 and c == 1 and a == 0 { return 1 }
     if g_keys_mode == 0 and kc == 45 and c == 1 and a == 0 { return 1 }

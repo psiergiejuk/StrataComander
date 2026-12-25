@@ -13,6 +13,15 @@ buf _ed_path[1024]
 var g_ed_len, g_ed_path_len, g_ed_cursor, g_ed_scroll, g_ed_kind, g_ed_dirty, g_ed_valid_json: i64
 var g_ed_cur_line, g_ed_cur_col: i64
 
+# Stan uzupełniania (Tab) — deklaracje muszą być przed pierwszym użyciem w ed_insert_ch.
+buf _ed_comp[4096]
+buf _ed_kw[1024]
+table ed_comp[48] {
+    off: i64
+    len: i64
+}
+var g_ed_comp_on, g_ed_comp_cnt, g_ed_comp_sel, g_ed_comp_plen, g_ed_comp_cur, g_ed_kw_len: i64
+
 @no_alloc fn ed_ptr() -> i64 = _ed_buf.ptr
 
 @no_alloc fn ed_path_ptr() -> i64 = _ed_path.ptr
@@ -148,6 +157,10 @@ fn ed_insert_ch(ch: i64) -> i64 {
     g_ed_cursor += 1
     g_ed_dirty = 1
     _ed_recalc_pos()
+    # otwarta lista podpowiedzi filtruje się na bieżąco; znak spoza identyfikatora ją zamyka
+    if g_ed_comp_on == 1 {
+        if _ed_id(ch) == 1 { ed_comp_open() } else { g_ed_comp_on = 0 }
+    }
     return 0
 }
 
@@ -216,5 +229,323 @@ fn ed_move_down() -> i64 {
     if col > nlen { col = nlen }
     g_ed_cursor = ns + col
     _ed_recalc_pos()
+    return 0
+}
+
+# ============================================================================
+# Uzupełnianie (Tab), auto-indent, Home/End/Delete, kursor z myszy — styl gedit.
+# Kandydaci = statyczna lista słów STRATA + wszystkie identyfikatory już obecne w pliku
+# (word completion jak w gedit), filtrowane po prefiksie przed kursorem. Zero heapu.
+# ============================================================================
+
+@no_alloc fn ed_comp_on() -> i64 = g_ed_comp_on
+@no_alloc fn ed_comp_cnt() -> i64 = g_ed_comp_cnt
+@no_alloc fn ed_comp_sel() -> i64 = g_ed_comp_sel
+@no_alloc fn ed_comp_plen() -> i64 = g_ed_comp_plen
+
+@no_alloc
+fn ed_comp_item_ptr(i: i64) -> i64 {
+    if i < 0 or i >= g_ed_comp_cnt { return 0 }
+    return _ed_comp.ptr + ed_comp.off[i]
+}
+
+@no_alloc
+fn ed_comp_item_len(i: i64) -> i64 {
+    if i < 0 or i >= g_ed_comp_cnt { return 0 }
+    return ed_comp.len[i]
+}
+
+# znak „identyfikatora”: litery, cyfry, _ oraz . (np. std.fmt, g_ed_len)
+@no_alloc
+fn _ed_id(ch: i64) -> i64 {
+    if ch >= 97 and ch <= 122 { return 1 }
+    if ch >= 65 and ch <= 90 { return 1 }
+    if ch >= 48 and ch <= 57 { return 1 }
+    if ch == 95 or ch == 46 { return 1 }
+    return 0
+}
+
+fn _ed_kw_seed() -> i64 {
+    if g_ed_kw_len > 0 { return 0 }
+    words = "fn var const buf table import std if else loop break continue return match true false no_alloc print i64 u64 u8 f64 usize std.arena std.fs std.fmt std.sys std.file std.mem std.process arena sys fmt vfs the_sl_"
+    bp = _ed_kw.ptr
+    i = 0
+    loop i < words.len {
+        arena.wr8(bp + i, words[i])
+        i += 1
+    }
+    g_ed_kw_len = words.len
+    return 0
+}
+
+@no_alloc
+fn _ed_comp_dup(sp: i64, sl: i64) -> i64 {
+    i = 0
+    loop i < g_ed_comp_cnt {
+        if ed_comp.len[i] == sl {
+            same = 1
+            k = 0
+            loop k < sl {
+                if arena.rd8(_ed_comp.ptr + ed_comp.off[i] + k) != arena.rd8(sp + k) {
+                    same = 0
+                    break
+                }
+                k += 1
+            }
+            if same == 1 { return 1 }
+        }
+        i += 1
+    }
+    return 0
+}
+
+# prefiks (bez rozróżniania wielkości liter) musi się zgadzać z kandydatem
+@no_alloc
+fn _ed_comp_pref_ok(sp: i64, sl: i64) -> i64 {
+    if sl <= g_ed_comp_plen { return 0 }
+    if sl > 40 { return 0 }
+    bp = ed_ptr()
+    base = g_ed_cursor - g_ed_comp_plen
+    i = 0
+    loop i < g_ed_comp_plen {
+        a = arena.rd8(bp + base + i)
+        b = arena.rd8(sp + i)
+        if a >= 65 and a <= 90 { a += 32 }
+        if b >= 65 and b <= 90 { b += 32 }
+        if a != b { return 0 }
+        i += 1
+    }
+    return 1
+}
+
+@no_alloc
+fn _ed_comp_try(sp: i64, sl: i64) -> i64 {
+    if g_ed_comp_cnt >= 48 { return 0 }
+    if _ed_comp_pref_ok(sp, sl) == 0 { return 0 }
+    if _ed_comp_dup(sp, sl) == 1 { return 0 }
+    off = g_ed_comp_cur
+    if off + sl >= 4000 { return 0 }
+    i = 0
+    loop i < sl {
+        arena.wr8(_ed_comp.ptr + off + i, arena.rd8(sp + i))
+        i += 1
+    }
+    ed_comp.off[g_ed_comp_cnt] = off
+    ed_comp.len[g_ed_comp_cnt] = sl
+    g_ed_comp_cnt += 1
+    g_ed_comp_cur = off + sl
+    return 1
+}
+
+# Otwórz/odśwież listę podpowiedzi dla prefiksu przed kursorem. Prefiks < 2 znaków = brak listy.
+fn ed_comp_open() -> i64 {
+    g_ed_comp_on = 0
+    g_ed_comp_cnt = 0
+    g_ed_comp_sel = 0
+    g_ed_comp_cur = 0
+    _ed_kw_seed()
+    bp = ed_ptr()
+    pl = 0
+    loop g_ed_cursor - pl > 0 and _ed_id(arena.rd8(bp + g_ed_cursor - pl - 1)) == 1 { pl += 1 }
+    g_ed_comp_plen = pl
+    if pl < 2 { return 0 }
+    # 1) słowa kluczowe / moduły STRATA
+    kb = _ed_kw.ptr
+    i = 0
+    loop i < g_ed_kw_len {
+        if arena.rd8(kb + i) == 32 {
+            i += 1
+        } else {
+            ws = i
+            loop i < g_ed_kw_len and arena.rd8(kb + i) != 32 { i += 1 }
+            _ed_comp_try(kb + ws, i - ws)
+        }
+    }
+    # 2) identyfikatory z bieżącego pliku (word completion)
+    i = 0
+    loop i < g_ed_len {
+        if _ed_id(arena.rd8(bp + i)) == 1 {
+            ws = i
+            loop i < g_ed_len and _ed_id(arena.rd8(bp + i)) == 1 { i += 1 }
+            _ed_comp_try(bp + ws, i - ws)
+        } else {
+            i += 1
+        }
+    }
+    if g_ed_comp_cnt > 0 { g_ed_comp_on = 1 }
+    return 0
+}
+
+@no_alloc
+fn ed_comp_close() -> i64 {
+    g_ed_comp_on = 0
+    return 0
+}
+
+@no_alloc
+fn ed_comp_sel_move(d: i64) -> i64 {
+    if g_ed_comp_on == 0 { return 0 }
+    g_ed_comp_sel += d
+    if g_ed_comp_sel < 0 { g_ed_comp_sel = g_ed_comp_cnt - 1 }
+    if g_ed_comp_sel >= g_ed_comp_cnt { g_ed_comp_sel = 0 }
+    return 0
+}
+
+# splice: zamień dl bajtów w `at` na sl bajtów sp (sp NIE może wskazywać na _ed_buf)
+@no_alloc
+fn _ed_splice(at: i64, dl: i64, sp: i64, sl: i64) -> i64 {
+    if at < 0 or at + dl > g_ed_len { return -1 }
+    if g_ed_len - dl + sl >= 65500 { return -1 }
+    bp = ed_ptr()
+    tail = g_ed_len - at - dl
+    if sl < dl {
+        i = 0
+        loop i < tail {
+            arena.wr8(bp + at + sl + i, arena.rd8(bp + at + dl + i))
+            i += 1
+        }
+    } else {
+        i = tail - 1
+        loop i >= 0 {
+            arena.wr8(bp + at + sl + i, arena.rd8(bp + at + dl + i))
+            i -= 1
+        }
+    }
+    i = 0
+    loop i < sl {
+        arena.wr8(bp + at + i, arena.rd8(sp + i))
+        i += 1
+    }
+    g_ed_len = g_ed_len - dl + sl
+    g_ed_cursor = at + sl
+    g_ed_dirty = 1
+    _ed_recalc_pos()
+    return 0
+}
+
+fn ed_comp_accept() -> i64 {
+    if g_ed_comp_on == 0 or g_ed_comp_cnt == 0 { return 0 }
+    sel = g_ed_comp_sel
+    if sel < 0 or sel >= g_ed_comp_cnt { sel = 0 }
+    at = g_ed_cursor - g_ed_comp_plen
+    off = ed_comp.off[sel]
+    ln = ed_comp.len[sel]
+    g_ed_comp_on = 0
+    return _ed_splice(at, g_ed_comp_plen, _ed_comp.ptr + off, ln)
+}
+
+fn ed_comp_pick(i: i64) -> i64 {
+    if i < 0 or i >= g_ed_comp_cnt { return 0 }
+    g_ed_comp_sel = i
+    return ed_comp_accept()
+}
+
+# Enter z auto-indentem: kopiuj wcięcie linii, a po '{' dodaj 4 spacje (jak w gedit).
+@no_alloc
+fn ed_newline() -> i64 {
+    bp = ed_ptr()
+    ls = g_ed_cursor
+    loop ls > 0 and arena.rd8(bp + ls - 1) != 10 { ls -= 1 }
+    ind = 0
+    loop ls + ind < g_ed_cursor and arena.rd8(bp + ls + ind) == 32 { ind += 1 }
+    last = 0
+    if g_ed_cursor > 0 { last = arena.rd8(bp + g_ed_cursor - 1) }
+    g_ed_comp_on = 0
+    ed_insert_ch(10)
+    k = 0
+    loop k < ind {
+        ed_insert_ch(32)
+        k += 1
+    }
+    if last == 123 {
+        k = 0
+        loop k < 4 {
+            ed_insert_ch(32)
+            k += 1
+        }
+    }
+    return 0
+}
+
+# Tab bez prefiksu = 4 spacje (wcięcie), z prefiksem = lista podpowiedzi.
+fn ed_tab() -> i64 {
+    bp = ed_ptr()
+    pl = 0
+    loop g_ed_cursor - pl > 0 and _ed_id(arena.rd8(bp + g_ed_cursor - pl - 1)) == 1 { pl += 1 }
+    if pl >= 2 {
+        if g_ed_comp_on == 1 {
+            ed_comp_sel_move(1)
+            return 0
+        }
+        return ed_comp_open()
+    }
+    k = 0
+    loop k < 4 {
+        ed_insert_ch(32)
+        k += 1
+    }
+    return 0
+}
+
+@no_alloc
+fn ed_home() -> i64 {
+    bp = ed_ptr()
+    loop g_ed_cursor > 0 and arena.rd8(bp + g_ed_cursor - 1) != 10 { g_ed_cursor -= 1 }
+    _ed_recalc_pos()
+    g_ed_comp_on = 0
+    return 0
+}
+
+@no_alloc
+fn ed_end() -> i64 {
+    bp = ed_ptr()
+    loop g_ed_cursor < g_ed_len and arena.rd8(bp + g_ed_cursor) != 10 { g_ed_cursor += 1 }
+    _ed_recalc_pos()
+    g_ed_comp_on = 0
+    return 0
+}
+
+@no_alloc
+fn ed_delete() -> i64 {
+    if g_ed_cursor >= g_ed_len { return 0 }
+    bp = ed_ptr()
+    i = g_ed_cursor
+    loop i + 1 < g_ed_len {
+        arena.wr8(bp + i, arena.rd8(bp + i + 1))
+        i += 1
+    }
+    g_ed_len -= 1
+    g_ed_dirty = 1
+    _ed_recalc_pos()
+    g_ed_comp_on = 0
+    return 0
+}
+
+# Klik myszą: ustaw kursor na (linia, kolumna) — 1-based, kolumna przycinana do końca linii.
+@no_alloc
+fn ed_set_cursor(ln: i64, col: i64) -> i64 {
+    if ln < 1 { ln = 1 }
+    if col < 1 { col = 1 }
+    bp = ed_ptr()
+    i = 0
+    cur = 1
+    loop i < g_ed_len and cur < ln {
+        if arena.rd8(bp + i) == 10 { cur += 1 }
+        i += 1
+    }
+    e = i
+    loop e < g_ed_len and arena.rd8(bp + e) != 10 { e += 1 }
+    pos = i + col - 1
+    if pos > e { pos = e }
+    g_ed_cursor = pos
+    g_ed_comp_on = 0
+    _ed_recalc_pos()
+    return 0
+}
+
+@no_alloc
+fn ed_set_scroll(v: i64) -> i64 {
+    if v < 0 { v = 0 }
+    g_ed_scroll = v
     return 0
 }

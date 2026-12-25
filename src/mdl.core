@@ -25,6 +25,10 @@ const MD_P_PACK = 10
 const MD_P_SAVECMD = 11
 const MD_P_RENAMETO = 12
 const MD_P_FINDIN = 13
+const MD_P_CONNECT = 14
+const MD_P_APP_NAME = 15
+const MD_P_APP_CMD = 16
+const MD_P_APP_ICON = 17
 
 # list sub-kinds
 const MD_L_HOTLIST = 20
@@ -44,6 +48,7 @@ const MD_C_DELETE = 40
 const MD_C_CONFLICT = 41
 const MD_C_QUESTION = 42
 const MD_C_OVERWRITE = 43
+const MD_C_APP_DEL = 44
 
 table mdi[256] {
     len: i64

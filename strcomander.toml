@@ -31,3 +31,17 @@ strata = "/home/user/Strata"
 # --- Keymap profile: hybrid (default), mc or tc -----------------------------------------
 [keys]
 keymap = "hybrid"
+
+# --- Dock aplikacji (prawa krawędź). Klucz = etykieta, wartość = komenda dla /bin/sh -c.
+#     Ikona to ścieżka PNG (sekcja [app_icons]); brak wpisu = litera na kolorowym tle.
+[apps]
+"Terminal" = "foot"
+"Git log" = "git log --oneline -20"
+"Strata dev" = "/home/user/Strata-c8/build/strata dev status"
+"Disk usage" = "du -sh *"
+
+[app_icons]
+"Terminal" = "icons/terminal.png"
+"Git log" = "icons/git.png"
+"Strata dev" = "icons/strata.png"
+"Disk usage" = "icons/disk.png"

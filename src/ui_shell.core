@@ -9,6 +9,7 @@ import std.arena
 import std.atomic
 import std.sys
 import arch
+import apps
 import editor
 import fb
 import icons
@@ -462,6 +463,44 @@ fn ui_toggle_inspector() -> i64 {
     return g_show_inspector
 }
 
+# Prostokąt, w którym OSTATNIO narysowano edytor, oraz ekranowa pozycja kursora tekstu.
+# Dzięki temu mapowanie klik->(linia,kolumna) używa tych samych liczb co rysowanie.
+var g_ed_vx, g_ed_vy, g_ed_vw, g_ed_vh, g_ed_vsc, g_ed_cx, g_ed_cy: i64
+var g_dock_on: i64
+table pane_geo[2] {
+    x: i64
+    w: i64
+}
+
+@no_alloc fn ui_dock_set(v: i64) -> i64 {
+    g_dock_on = v
+    return v
+}
+
+# Mapowanie piksela na komórkę tekstu edytora: zwraca `linia*4096 + kolumna` (1-based) albo -1.
+# Te same stałe co rysowanie: nagłówek 30*sc, pierwsza linia +36*sc, wysokość linii 19*sc,
+# tekst zaczyna się 58*sc od lewej krawędzi (14 pad + 44 numeracja), znak 8*sc.
+fn ui_ed_cell(mx: i64, my: i64) -> i64 {
+    if g_ed_vsc <= 0 { return -1 }
+    if mx < g_ed_vx or mx >= g_ed_vx + g_ed_vw { return -1 }
+    if my < g_ed_vy + 30 * g_ed_vsc or my >= g_ed_vy + g_ed_vh - 26 * g_ed_vsc { return -1 }
+    ln = editor.ed_meta(2) + (my - (g_ed_vy + 36 * g_ed_vsc)) / (19 * g_ed_vsc) + 1
+    col = (mx - (g_ed_vx + 58 * g_ed_vsc)) / (8 * g_ed_vsc) + 1
+    if ln < 1 { ln = 1 }
+    if col < 1 { col = 1 }
+    return ln * 4096 + col
+}
+
+# Wymiary prostokąta edytora (używane przez rysowanie; wystawione też dla self-testów).
+fn ui_ed_rect_set(x: i64, y: i64, w: i64, h: i64, sc: i64) -> i64 {
+    g_ed_vx = x
+    g_ed_vy = y
+    g_ed_vw = w
+    g_ed_vh = h
+    g_ed_vsc = sc
+    return 0
+}
+
 @no_alloc fn ui_editor_side() -> i64 = g_editor_side
 @no_alloc
 fn ui_set_editor_side(side: i64) -> i64 {
@@ -801,8 +840,13 @@ fn _draw_tabs(p: i64, x: i64, y: i64, w: i64, tab_h: i64, active: i64, sc: i64) 
     }
 }
 
+@no_alloc fn ui_pane_x(p: i64) -> i64 = pane_geo.x[p]
+@no_alloc fn ui_pane_w(p: i64) -> i64 = pane_geo.w[p]
+
 @no_alloc
 fn _draw_panel(p: i64, x: i64, y: i64, w: i64, h: i64, sc: i64) {
+    pane_geo.x[p] = x
+    pane_geo.w[p] = w
     active = 0
     if g_active_pane == p { active = 1 }
     bg = theme.c_panel()
@@ -1467,6 +1511,11 @@ fn _draw_console_panel(x: i64, y: i64, w: i64, h: i64, sc: i64) {
 
 @no_alloc
 fn _draw_editor_view(x: i64, y: i64, w: i64, h: i64, sc: i64) {
+    g_ed_vx = x
+    g_ed_vy = y
+    g_ed_vw = w
+    g_ed_vh = h
+    g_ed_vsc = sc
     fb.fb_box(x, y, w, h, theme.c_panel(), theme.c_border_active())
     fb.fb_clip_set(x + 1, y + 1, w - 2, h - 2)
     pad = 14 * sc
@@ -1503,6 +1552,12 @@ fn _draw_editor_view(x: i64, y: i64, w: i64, h: i64, sc: i64) {
     scroll = editor.ed_meta(2)
     cy = y + hdr_h + 6 * sc
     lh = 19 * sc
+    # Auto-scroll: kursor zawsze widoczny (ten sam efekt co gedit przy skoku Home/End/klik).
+    rows = (h - hdr_h - stat_h - 10 * sc) / lh
+    if rows < 1 { rows = 1 }
+    if cur_line - 1 < scroll { editor.ed_set_scroll(cur_line - 1) }
+    if cur_line - scroll > rows { editor.ed_set_scroll(cur_line - rows) }
+    scroll = editor.ed_meta(2)
     i = 0
     ln = 1
     loop i <= blen and cy + lh <= y + h - stat_h - 4 * sc {
@@ -1526,12 +1581,47 @@ fn _draw_editor_view(x: i64, y: i64, w: i64, h: i64, sc: i64) {
             if ln == cur_line {
                 cx_pos = tx0 + (cur_col - 1) * 8 * sc - 2 * sc
                 fb.fb_fill_rect(cx_pos, cy, 2 * sc, 16 * sc, theme.c_accent())
+                g_ed_cx = cx_pos
+                g_ed_cy = cy
             }
             cy += lh
         }
         if i >= blen { break }
         ln += 1
         i += 1
+    }
+
+    # Lista podpowiedzi (Tab): rysowana NAD tekstem, więc dodawana po pętli linii.
+    if editor.ed_comp_on() == 1 and editor.ed_comp_cnt() > 0 {
+        ccnt = editor.ed_comp_cnt()
+        seli = editor.ed_comp_sel()
+        rh = 18 * sc
+        pw = 190 * sc
+        for i in 0..ccnt {
+            ww = (editor.ed_comp_item_len(i) + 4) * 8 * sc
+            if ww > pw { pw = ww }
+        }
+        if ccnt > 12 { ccnt = 12 }
+        w0 = 0
+        if seli >= 12 { w0 = seli - 11 }
+        if ccnt > editor.ed_comp_cnt() - w0 { ccnt = editor.ed_comp_cnt() - w0 }
+        ph = ccnt * rh + 4 * sc
+        px = g_ed_cx + 18 * sc
+        py = g_ed_cy + lh
+        if px + pw > x + w - 8 * sc { px = x + w - pw - 8 * sc }
+        if px < x + 8 * sc { px = x + 8 * sc }
+        if py + ph > y + h - stat_h - 4 * sc { py = g_ed_cy - ph }
+        if py < y + hdr_h + 2 * sc { py = y + hdr_h + 2 * sc }
+        fb.fb_fill_rect(px - 2 * sc, py - 2 * sc, pw + 4 * sc, ph + 4 * sc, theme.c_overlay())
+        fb.fb_box(px, py, pw, ph, theme.c_palette(), theme.c_border_active())
+        for i in 0..ccnt {
+            ry = py + 2 * sc + i * rh
+            bg = theme.c_palette()
+            if w0 + i == seli { bg = theme.c_cursor() }
+            fb.fb_fill_rect(px + 1, ry, pw - 2, rh, bg)
+            _hit_add(px + 1, ry, pw - 2, rh, 96 + i, w0 + i)
+            fb.fb_draw_mem(px + 6 * sc, ry + 2 * sc, editor.ed_comp_item_ptr(w0 + i), editor.ed_comp_item_len(w0 + i), theme.c_text(), sc)
+        }
     }
 
     sy = y + h - stat_h
@@ -1747,8 +1837,9 @@ fn _draw_modal(fw: i64, fh: i64, sc: i64) {
         idx = scr + i
         if idx >= cnt { break }
         ry = ly + i * lh
+        tag_i = mdl.md_item_tag(idx)
         is_sep = 0
-        if mdl.md_item_tag(idx) < 0 { is_sep = 1 }
+        if tag_i == -1 { is_sep = 1 }
         bg = theme.c_palette()
         if idx == sel and is_sep == 0 { bg = theme.c_cursor() }
         fb.fb_fill_rect(px + 8 * sc, ry, pw - 16 * sc, lh, bg)
@@ -1756,6 +1847,8 @@ fn _draw_modal(fw: i64, fh: i64, sc: i64) {
         fb.fb_clip_set(px + 14 * sc, ry, pw - 30 * sc, lh)
         tc = theme.c_text()
         if is_sep == 1 { tc = theme.c_text_muted() }
+        if tag_i == -2 { tc = theme.c_ok() }
+        if tag_i == -3 { tc = theme.c_accent() }
         fb.fb_draw_mem(px + 16 * sc, ry + 3 * sc, mdl.md_item_ptr(idx), mdl.md_item_len(idx), tc, sc)
         fb.fb_clip_reset()
         if is_sep == 0 { _hit_add(px + 8 * sc, ry, pw - 16 * sc, lh, 130 + i, idx) }
@@ -1860,7 +1953,7 @@ fn _draw_help(fw: i64, fh: i64, sc: i64) {
     _help_line(x1, y1 + lh, "F3 / Alt+F3", "Quick view / image preview", sc)
     _help_line(x1, y1 + lh * 2, "F4 / Alt+F4", "Editor fullscreen / side pane", sc)
     _help_line(x1, y1 + lh * 3, "F5 / F6", "Copy / move (planned, progress)", sc)
-    _help_line(x1, y1 + lh * 4, "F7 / F8", "Create directory / delete", sc)
+    _help_line(x1, y1 + lh * 4, "F7 / F8", "Mkdir / delete (incl. subdirs)", sc)
     _help_line(x1, y1 + lh * 5, "Ctrl+F1 / Ctrl+F2", "Drives / devices & favorites", sc)
     _help_line(x1, y1 + lh * 6, "F9", "Contextual user menu", sc)
     _help_line(x1, y1 + lh * 7, "Ctrl+T / Ctrl+W", "New tab / close tab", sc)
@@ -1869,7 +1962,7 @@ fn _draw_help(fw: i64, fh: i64, sc: i64) {
     _help_line(x1, y1 + lh * 10, "Ctrl+Left/Right", "Sync opposite panel", sc)
     _help_line(x1, y1 + lh * 11, "Alt+Left/Right", "History back / forward", sc)
     _help_line(x1, y1 + lh * 12, "Ctrl+H / Ctrl+R", "Dot-files / re-read panel", sc)
-    _help_line(x1, y1 + lh * 13, "Ctrl+G", "Go to path", sc)
+    _help_line(x1, y1 + lh * 13, "Ctrl+G / Ctrl+N", "Go to path / Connect FTP & SCP", sc)
     # column 2 — selection, search, sort
     _help_line(x2, y1, "Space / Insert", "Toggle selection", sc)
     _help_line(x2, y1 + lh, "Num+ / Num- / Num*", "Mask select / invert", sc)
@@ -1880,7 +1973,7 @@ fn _draw_help(fw: i64, fh: i64, sc: i64) {
     _help_line(x2, y1 + lh * 6, "Ctrl+F3..F6", "Sort by name/ext/size/date", sc)
     _help_line(x2, y1 + lh * 7, "Ctrl+F7", "Reset sorting", sc)
     _help_line(x2, y1 + lh * 8, "click header", "Sort by that column (toggle)", sc)
-    _help_line(x2, y1 + lh * 9, "Ctrl+D / Ctrl+\\", "Hotlist / add current dir", sc)
+    _help_line(x2, y1 + lh * 9, "Ctrl+D / Ctrl+\\", "Favorites / save current dir", sc)
     _help_line(x2, y1 + lh * 10, "Alt+F5 / Alt+F9", "Create .zip / extract archive", sc)
     _help_line(x2, y1 + lh * 11, "Enter on .zip", "Browse archive contents", sc)
     _help_line(x2, y1 + lh * 12, "Tab", "Switch active panel", sc)
@@ -1895,10 +1988,123 @@ fn _draw_help(fw: i64, fh: i64, sc: i64) {
     _help_line(x3, y1 + lh * 6, "Enter", "Run command / open entry", sc)
     _help_line(x3, y1 + lh * 7, "Backspace", "Parent directory", sc)
     _help_line(x3, y1 + lh * 8, "PgUp / PgDn", "Page panel", sc)
-    _help_line(x3, y1 + lh * 9, "F1", "This help", sc)
-    _help_line(x3, y1 + lh * 10, "F10", "Quit StrataComander", sc)
+    _help_line(x3, y1 + lh * 9, "Right click", "File actions context menu", sc)
+    _help_line(x3, y1 + lh * 10, "Del (in favs)", "Remove favorite from list", sc)
+    _help_line(x3, y1 + lh * 11, "F4: Tab / Enter", "Complete / auto-indent", sc)
+    _help_line(x3, y1 + lh * 12, "F4: Home/End/Del", "Line start/end, delete char", sc)
+    _help_line(x3, y1 + lh * 13, "F4: Left click", "Place cursor at line/col", sc)
+    _help_line(x3, y1 + lh * 14, "F1 / F10", "This help / Quit", sc)
     fb.fb_draw_str(px + 16 * sc, py + ph - 30 * sc, "keymap profile: strcomander.toml [keys] keymap = hybrid | mc | tc", theme.c_text_dim(), sc)
     fb.fb_draw_str(px + pw - 130 * sc, py + ph - 30 * sc, "F1 / Esc close", theme.c_text_muted(), sc)
+}
+
+# ---------------------------------------------------------------------------
+# Dock aplikacji użytkownika (prawa krawędź). Ikona = PNG z configu (skalowanie
+# najbliższym sąsiadem), zapasowo pierwsza litera nazwy na kolorowym tle.
+# ---------------------------------------------------------------------------
+
+@no_alloc
+fn _dock_px(dst: i64, fw: i64, fh: i64, x: i64, y: i64, col: i64) {
+    if x < 0 or y < 0 or x >= fw or y >= fh { return }
+    addr = dst + (y * fw + x) * 4
+    aligned = addr & -8
+    cur = atomic.load(aligned)
+    if (addr & 4) == 0 {
+        atomic.store(aligned, (cur & -4294967296) | (col & 4294967295))
+    } else {
+        atomic.store(aligned, (cur & 4294967295) | ((col & 4294967295) << 32))
+    }
+}
+
+fn _dock_icon(i: i64, dx: i64, dy: i64, size: i64) -> i64 {
+    if apps.apps_icon_ok(i) == 0 { return 0 }
+    sw = apps.apps_icon_w(i)
+    sh = apps.apps_icon_h(i)
+    if sw <= 0 or sh <= 0 { return 0 }
+    px = apps.apps_icon_px(i)
+    if px == 0 { return 0 }
+    dst = fb.fb_ptr()
+    fw = fb.fb_w()
+    fh = fb.fb_h()
+    y = 0
+    loop y < size {
+        yy = (y * sh) / size
+        x = 0
+        loop x < size {
+            xx = (x * sw) / size
+            src = px + (yy * sw + xx) * 4
+            if arena.rd8(src + 3) >= 200 {
+                _dock_px(dst, fw, fh, dx + x, dy + y, arena.rd8(src + 2) | (arena.rd8(src + 1) << 8) | (arena.rd8(src) << 16))
+            }
+            x += 1
+        }
+        y += 1
+    }
+    return 1
+}
+
+@no_alloc
+fn _dock_letter(i: i64, dx: i64, dy: i64, size: i64) -> i64 {
+    np = apps.apps_name_ptr(i)
+    n = apps.apps_name_len(i)
+    ch = 63
+    if n > 0 { ch = arena.rd8(np) }
+    if ch >= 97 and ch <= 122 { ch -= 32 }
+    h = 0
+    for k in 0..n {
+        h = (h * 31 + arena.rd8(np + k)) & 65535
+    }
+    cols = theme.c_ok()
+    if h % 6 == 0 { cols = theme.c_json() }
+    else if h % 6 == 1 { cols = theme.c_ring() }
+    else if h % 6 == 2 { cols = theme.c_core() }
+    else if h % 6 == 3 { cols = theme.c_toml() }
+    else if h % 6 == 4 { cols = theme.c_dir() }
+    fb.fb_fill_rect(dx, dy, size, size, 0x1A1F29)
+    fb.fb_stroke_rect(dx, dy, size, size, cols)
+    fb.fb_draw_char(dx + size / 2 - 8, dy + size / 2 - 8, ch, cols, 2)
+    return 1
+}
+
+fn _draw_dock(x: i64, y: i64, w: i64, h: i64, sc: i64) -> i64 {
+    n = apps.apps_count()
+    fb.fb_fill_rect(x, y, w, h, theme.c_topbar())
+    fb.fb_vline(x, y, h, theme.c_border())
+    fb.fb_draw_str(x + w / 2 - 3 * sc, y + 4 * sc, "APPS", theme.c_text_muted(), sc)
+    iy = y + 22 * sc
+    isz = w - 12 * sc
+    hover = -1
+    for i in 0..n {
+        bg = theme.c_panel()
+        if _is_hovered(x + 6 * sc, iy, isz, isz) == 1 {
+            bg = theme.c_cursor()
+            hover = i
+        }
+        fb.fb_fill_rect(x + 6 * sc, iy, isz, isz, bg)
+        _hit_add(x + 6 * sc, iy, isz, isz, 170 + i, i)
+        if _dock_icon(i, x + 6 * sc, iy, isz) == 0 {
+            _dock_letter(i, x + 6 * sc, iy, isz)
+        }
+        iy += isz + 8 * sc
+    }
+    plus_y = iy + 4 * sc
+    pbg = theme.c_panel()
+    if _is_hovered(x + 6 * sc, plus_y, isz, isz) == 1 { pbg = theme.c_cursor() }
+    fb.fb_fill_rect(x + 6 * sc, plus_y, isz, isz, pbg)
+    fb.fb_stroke_rect(x + 6 * sc, plus_y, isz, isz, theme.c_border())
+    fb.fb_draw_str(x + 6 * sc + isz / 2 - 5 * sc, plus_y + isz / 2 - 8 * sc, "+", theme.c_ok(), sc)
+    _hit_add(x + 6 * sc, plus_y, isz, isz, 169, 0)
+    if hover >= 0 {
+        np = apps.apps_name_ptr(hover)
+        nl = apps.apps_name_len(hover)
+        tw = nl * 8 * sc + 16 * sc
+        tx = x - tw - 6 * sc
+        ty = y + 22 * sc + hover * (isz + 8 * sc)
+        fb.fb_fill_rect(tx, ty, tw, 20 * sc, theme.c_palette())
+        fb.fb_stroke_rect(tx, ty, tw, 20 * sc, theme.c_border_active())
+        fb.fb_draw_mem(tx + 8 * sc, ty + 2 * sc, np, nl, theme.c_text(), sc)
+    }
+    return 0
 }
 
 @no_alloc
@@ -1970,7 +2176,9 @@ fn render_frame() -> i64 {
 
     wy = top_h + gap
     wh = fh - top_h - bot_h - gap * 2
-    usable_w = fw - gap * 2
+    dock_w = 0
+    if g_dock_on == 1 { dock_w = 46 * sc + gap }
+    usable_w = fw - gap * 2 - dock_w
     if ops.ops_proc_meta(0) == 1 and g_view_mode != 1 {
         pb_h = 56 * sc
         _draw_proc_bar(gap, wy, usable_w, pb_h, sc)
@@ -2052,6 +2260,9 @@ fn render_frame() -> i64 {
     }
     if g_show_help == 1 {
         _draw_help(fw, fh, sc)
+    }
+    if dock_w > 0 {
+        _draw_dock(fw - gap - 46 * sc, wy, 46 * sc, wh, sc)
     }
     _draw_progress(fw, fh, sc)
     _draw_modal(fw, fh, sc)
@@ -2147,10 +2358,17 @@ fn ui_handle_click_btn(mx: i64, my: i64, now_ms: i64, btn: i64) -> i64 {
         }
         return 0
     }
-    # PPM: menu kontekstowe tylko na wierszu pliku (hit 30 = `pane*4096 + idx`, patrz _draw_row).
+    # PPM: menu kontekstowe na wierszu pliku (hit 30) lub usuwanie kafelka docku (hit 170..185).
     if btn == 273 {
         if found_act == 30 {
             ui_request(95, found_arg)
+            return 1
+        }
+        if found_act >= 170 and found_act <= 185 {
+            idx = found_arg
+            mdl.md_open_confirm(mdl.MD_C_APP_DEL, "Remove from dock", "Enter/Y remove | Esc/N cancel", idx)
+            mdl.md_list_reset()
+            mdl.md_list_add(apps.apps_name_ptr(idx), apps.apps_name_len(idx))
             return 1
         }
         return 0
@@ -2232,7 +2450,27 @@ fn ui_handle_click_btn(mx: i64, my: i64, now_ms: i64, btn: i64) -> i64 {
         }
         return 0
     }
+    # Edytor (styl gedit): klik w listę podpowiedzi wybiera pozycję, klik w tekst stawia kursor.
+    if g_view_mode == 1 and btn == 272 {
+        if found_act >= 96 and found_act <= 107 and editor.ed_comp_on() == 1 {
+            editor.ed_comp_pick(found_arg)
+            return 1
+        }
+        cell = ui_ed_cell(mx, my)
+        if cell >= 0 {
+            editor.ed_set_cursor(cell / 4096, cell & 4095)
+            return 1
+        }
+    }
     if found_act == 0 { return 0 }
+    if found_act >= 170 and found_act <= 185 {
+        apps.apps_launch(found_arg)
+        return 1
+    }
+    if found_act == 169 {
+        ui_request(96, 0)
+        return 1
+    }
     if found_act == 70 {
         editor.ed_save()
         return 1

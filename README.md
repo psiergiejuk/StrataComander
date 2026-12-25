@@ -37,6 +37,53 @@ Requires the companion [`Strata`](../Strata) toolchain (`build/strata` or `bin/s
 ../Strata/build/strata build src/main.core -o build/strata-comander --release
 ```
 
+## App dock (right edge) — your own apps and commands, with icons
+
+A vertical strip of icon tiles on the right edge. Each tile launches a command through
+`/bin/sh -c` (double fork, detached — the UI never blocks). Everything lives in
+`strcomander.toml`:
+
+```toml
+[apps]
+"Terminal"   = "foot"
+"Git log"    = "git log --oneline -20"
+"Strata dev" = "/home/user/Strata/build/strata dev status"
+
+[app_icons]
+"Terminal"   = "icons/terminal.png"
+"Git log"    = "icons/git.png"
+```
+
+- **Click a tile** — runs the command; hover shows the label next to the dock.
+- **Click `+`** — three-step dialog in-app: *name → command → icon PNG path*. Saves directly to `strcomander.toml`.
+- **Right click a tile** — asks `Remove from dock?` and rewrites `strcomander.toml`.
+- **Icons** — PNG files referenced from `[app_icons]`, decoded once at load time; missing files fall back to a colored letter tile. Up to 16 entries; four sample icons ship in `icons/`.
+
+## Editor (F4) — gedit-style, with STRATA completion
+
+The built-in editor is the same zero-heap, zero-libc module (`src/editor.core`): line numbers,
+syntax colours, `STRATA`/`JSON`/`TOML` badge, live `JSON OK` / `BAD JSON` check, `Ln / Col` and
+byte count in the status bar, `[MODIFIED]` marker, `Ctrl+S Save`, `Esc Close`.
+
+| Key / input | Action |
+|---|---|
+| **Tab** | completion list for the identifier prefix before the cursor (needs 2+ chars); without a prefix it inserts a 4-space indent; pressed again it walks down the list |
+| **↑ / ↓** | move the selection in the open list |
+| **Enter** | accept the suggestion; with the list closed it breaks the line *and keeps the indentation* (+4 spaces after `{`) |
+| **Esc** | closes the list only (a second Esc closes the editor) |
+| **Home / End** | start / end of the current line |
+| **Delete** | deletes the character under the cursor |
+| **Left click** | places the cursor at the clicked line and column (`ui_ed_cell` maps pixels with the very same constants the renderer uses) |
+| click on a list row | accepts that completion |
+
+Candidates are the static STRATA keyword/module list (`fn var const buf table import std if else
+loop break continue return match true false no_alloc print i64 u64 u8 f64 usize std.*`) **plus every
+identifier already present in the file** — i.e. gedit-style word completion, which is what makes it
+useful inside a real module. The prefix match is case-insensitive, up to 48 candidates are kept and
+12 are shown; typing filters the list live, any non-identifier character closes it. Nothing is
+allocated: candidates are copied into a fixed 4 KB buffer (`_ed_comp[4096]`), offsets live in the
+`ed_comp[48]` table.
+
 ## Mouse: left & right click
 
 - **Left click** — select a row in either pane (double click opens the file in the editor /

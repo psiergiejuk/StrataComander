@@ -10,6 +10,7 @@ import std.fs
 import std.fmt
 import std.mem
 import std.sys
+import apps
 import arch
 import clip
 import cmpr
@@ -21,6 +22,7 @@ import mdl
 import mren
 import nav
 import ops
+import remote
 import task
 import vfs
 import ui_shell
@@ -62,6 +64,7 @@ const A_CONSOLE = 54
 const A_PALETTE = 55
 const A_DRIVES_L = 56
 const A_DRIVES_R = 57
+const A_CONNECT = 58
 const A_CLIP_COPY = 60
 const A_CLIP_PASTE = 61
 const A_INS_NAME = 62
@@ -77,11 +80,14 @@ const A_QUIT = 90
 const A_GOTO = 91
 const A_BROWSE_ARCH = 92
 const A_CTX = 95
+const A_APPS_ADD = 96
 
 buf _act_tmp[1024]
 buf _act_tmp2[1024]
 buf _act_msg[512]
-var g_act_dirty, g_act_busy
+buf _app_new_name[64]
+buf _app_new_cmd[192]
+var g_act_dirty, g_act_busy, g_app_new_name_len, g_app_new_cmd_len
 
 
 
@@ -186,7 +192,93 @@ fn act_fwd(p: i64) -> i64 {
 }
 
 @no_alloc
+fn _act_rem_sync(p: i64) -> i64 {
+    vfs.v_rem_begin(p, remote.rem_proto(), remote.rem_url_ptr(), remote.rem_url_len())
+    for i in 0..remote.rem_count() {
+        vfs.v_rem_push(p, remote.rem_name_ptr(i), remote.rem_name_len(i), remote.rem_size(i), remote.rem_isdir(i))
+    }
+    vfs.v_rem_finish(p)
+    g_act_dirty = 1
+    return remote.rem_count()
+}
+
+@no_alloc
+fn act_connect_open(p: i64) -> i64 {
+    mdl.md_open_prompt(mdl.MD_P_CONNECT, "Connect FTP / SCP", "ftp://[user[:pass]@]host[:port]/path or scp://[user@]host[:port]/path", sys.slice_ptr(_act_tmp[0..1024]), copy_seed("scp://"))
+    mdl.md_set_arg(p)
+    g_act_dirty = 1
+    return 0
+}
+
+@no_alloc
+fn act_connect_url(p: i64, ptr: i64, ln: i64) -> i64 {
+    if vfs.v_rem_on(1 - p) != 0 { vfs.v_rem_exit(1 - p) }
+    cnt = remote.rem_connect(ptr, ln)
+    if cnt < 0 {
+        _act_notice("FTP / SCP", "Connection failed (check host, credentials, ssh keys or network).\n", cnt)
+        return cnt
+    }
+    _act_rem_sync(p)
+    ui_shell.ui_set_active(p)
+    _act_set_msg("Connected to remote host.\n", 0)
+    return cnt
+}
+
+@no_alloc
+fn act_rem_back(p: i64) -> i64 {
+    if vfs.v_rem_on(p) == 0 { return 0 }
+    rc = remote.rem_parent()
+    if rc < 0 {
+        remote.rem_disconnect()
+        vfs.v_rem_exit(p)
+        _act_set_msg("Disconnected from remote host.\n", 0)
+        return 1
+    }
+    _act_rem_sync(p)
+    return 1
+}
+
+@no_alloc
+fn act_rem_enter(p: i64) -> i64 {
+    if vfs.v_rem_on(p) == 0 { return 0 }
+    cur = vfs.v_pget(p, 1)
+    if cur < 0 or cur >= vfs.v_pget(p, 0) { return 0 }
+    np = vfs.v_name_ptr(p, cur)
+    nl = vfs.v_eget(p, cur, 0)
+    if nl == 2 and arena.rd8(np) == 46 and arena.rd8(np + 1) == 46 {
+        return act_rem_back(p)
+    }
+    knd = vfs.v_eget(p, cur, 2)
+    if knd == 1 {
+        rc = remote.rem_descend(np, nl)
+        if rc < 0 {
+            _act_notice("FTP / SCP", "Cannot open remote directory.\n", rc)
+            return 0
+        }
+        _act_rem_sync(p)
+        return 1
+    }
+    # Download selected remote file into the opposite local panel
+    if vfs.v_rem_on(1 - p) != 0 {
+        _act_notice("FTP / SCP", "Opposite panel must be a local directory for download.\n", 1)
+        return 0
+    }
+    rc = remote.rem_download(np, nl, 0, vfs.v_path_ptr(1 - p), vfs.v_path_len(1 - p))
+    if rc == 0 {
+        vfs.v_refresh(1 - p)
+        _act_set_msg("Downloaded remote file to opposite panel.\n", 0)
+    } else {
+        _act_notice("FTP / SCP", "Download failed.\n", rc)
+    }
+    return 1
+}
+
+@no_alloc
 fn act_refresh(p: i64) -> i64 {
+    if vfs.v_rem_on(p) != 0 {
+        if remote.rem_list() >= 0 { _act_rem_sync(p) }
+        return 0
+    }
     vfs.v_refresh(p)
     vfs.v_load_preview(p)
     g_act_dirty = 1
@@ -354,6 +446,41 @@ fn act_prompt_submit(p: i64) -> i64 {
     loop e0 > s0 and arena.rd8(bp + e0 - 1) == 32 { e0 -= 1 }
     ln = e0 - s0
     bp = bp + s0
+    if sub == mdl.MD_P_APP_NAME {
+        if ln <= 0 {
+            mdl.md_close()
+            _act_notice("New app", "Name cannot be empty.\n", 1)
+            return 0
+        }
+        g_app_new_name_len = _app_dlg_store(_app_new_name.ptr, 64, bp, ln)
+        mdl.md_open_prompt(mdl.MD_P_APP_CMD, "New app 2/3 — command", "sh -c <command> | Enter next | Esc cancel", 0, 0)
+        g_act_dirty = 1
+        return 0
+    }
+    if sub == mdl.MD_P_APP_CMD {
+        if ln <= 0 {
+            mdl.md_close()
+            _act_notice("New app", "Command cannot be empty.\n", 1)
+            return 0
+        }
+        g_app_new_cmd_len = _app_dlg_store(_app_new_cmd.ptr, 192, bp, ln)
+        mdl.md_open_prompt(mdl.MD_P_APP_ICON, "New app 3/3 — icon PNG", "empty = letter tile | Enter save", 0, 0)
+        g_act_dirty = 1
+        return 0
+    }
+    if sub == mdl.MD_P_APP_ICON {
+        ip = bp
+        il = ln
+        mdl.md_close()
+        rc = apps.apps_add(_app_new_name.ptr, g_app_new_name_len, _app_new_cmd.ptr, g_app_new_cmd_len, ip, il)
+        if rc < 0 {
+            _act_notice("New app", "Cannot save (dock full: 16 entries).\n", 1)
+        } else {
+            _act_notice("New app", "Added to the right-edge dock and saved to strcomander.toml.\n", 0)
+        }
+        g_act_dirty = 1
+        return 0
+    }
     if sub == mdl.MD_P_RENAME {
         rc = task.task_rename(p, vfs.v_pget(p, 1), bp, ln)
         mdl.md_close()
@@ -373,6 +500,17 @@ fn act_prompt_submit(p: i64) -> i64 {
     if sub == mdl.MD_P_MKDIR {
         if ln <= 0 {
             mdl.md_close()
+            return 0
+        }
+        if vfs.v_rem_on(p) != 0 {
+            rc_r = remote.rem_mkdir(bp, ln)
+            mdl.md_close()
+            if rc_r == 0 {
+                _act_rem_sync(p)
+                _act_set_msg("Remote directory created.\n", 0)
+            } else {
+                _act_notice("FTP / SCP", "Remote mkdir failed.\n", rc_r)
+            }
             return 0
         }
         dp = _act_tmp.ptr
@@ -411,6 +549,19 @@ fn act_prompt_submit(p: i64) -> i64 {
         if ln > 0 { vfs.v_select_mask(p, bp, ln, on) }
         mdl.md_close()
         g_act_dirty = 1
+        return 0
+    }
+    if sub == mdl.MD_P_CONNECT {
+        tp = mdl.md_arg()
+        if tp != 0 and tp != 1 { tp = p }
+        # Copy URL before md_close clears prompt buffer
+        ul = ln
+        if ul > 1000 { ul = 1000 }
+        for k in 0..ul { arena.wr8(_act_tmp2.ptr + k, arena.rd8(bp + k)) }
+        arena.wr8(_act_tmp2.ptr + ul, 0)
+        mdl.md_close()
+        if ul <= 0 { return 0 }
+        act_connect_url(tp, _act_tmp2.ptr, ul)
         return 0
     }
     if sub == mdl.MD_P_HOTADD {
@@ -502,9 +653,9 @@ fn act_drives_open(target_pane: i64) -> i64 {
     drives.dr_scan()
     ops.ops_hot_seed()
     if target_pane == 0 {
-        mdl.md_open_list(mdl.MD_L_DRIVES, "Drives / Devices & Favorites (LEFT)", "Enter jump | Esc close")
+        mdl.md_open_list(mdl.MD_L_DRIVES, "Drives / Devices & Favorites (LEFT)", "Enter jump | Del remove | Esc close")
     } else {
-        mdl.md_open_list(mdl.MD_L_DRIVES, "Drives / Devices & Favorites (RIGHT)", "Enter jump | Esc close")
+        mdl.md_open_list(mdl.MD_L_DRIVES, "Drives / Devices & Favorites (RIGHT)", "Enter jump | Del remove | Esc close")
     }
     mdl.md_set_arg(target_pane)
     bp = _act_tmp.ptr
@@ -512,39 +663,43 @@ fn act_drives_open(target_pane: i64) -> i64 {
         rl = drives.dr_format_row(i, bp, 1000)
         if rl > 0 { mdl.md_list_add_tag(bp, rl, i) }
     }
+    sep = "--- Favorites (Hotlist) ---"
+    for k in 0..sep.len { arena.wr8(bp + k, sep[k]) }
+    mdl.md_list_add_tag(bp, sep.len, -1)
     hcnt = ops.ops_hot_count()
-    if hcnt > 0 {
-        sep = "--- Favorites (Hotlist) ---"
-        for k in 0..sep.len { arena.wr8(bp + k, sep[k]) }
-        mdl.md_list_add_tag(bp, sep.len, -1)
-        for i in 0..hcnt {
-            pos = 0
-            tag = "[FAV] "
-            for k in 0..tag.len {
-                arena.wr8(bp + pos, tag[k])
-                pos += 1
-            }
-            nl = ops.ops_hot_name_len(i)
-            if nl > 20 { nl = 20 }
-            nptr = ops.ops_hot_name_ptr(i)
-            for k in 0..nl {
-                arena.wr8(bp + pos, arena.rd8(nptr + k))
-                pos += 1
-            }
-            loop pos < 28 {
-                arena.wr8(bp + pos, 32)
-                pos += 1
-            }
-            pl = ops.ops_hot_path_len(i)
-            if pl > 100 { pl = 100 }
-            pptr = ops.ops_hot_path_ptr(i)
-            for k in 0..pl {
-                arena.wr8(bp + pos, arena.rd8(pptr + k))
-                pos += 1
-            }
-            mdl.md_list_add_tag(bp, pos, 1000 + i)
+    for i in 0..hcnt {
+        pos = 0
+        tag = "[FAV] "
+        for k in 0..tag.len {
+            arena.wr8(bp + pos, tag[k])
+            pos += 1
         }
+        nl = ops.ops_hot_name_len(i)
+        if nl > 20 { nl = 20 }
+        nptr = ops.ops_hot_name_ptr(i)
+        for k in 0..nl {
+            arena.wr8(bp + pos, arena.rd8(nptr + k))
+            pos += 1
+        }
+        loop pos < 28 {
+            arena.wr8(bp + pos, 32)
+            pos += 1
+        }
+        pl = ops.ops_hot_path_len(i)
+        if pl > 100 { pl = 100 }
+        pptr = ops.ops_hot_path_ptr(i)
+        for k in 0..pl {
+            arena.wr8(bp + pos, arena.rd8(pptr + k))
+            pos += 1
+        }
+        mdl.md_list_add_tag(bp, pos, 1000 + i)
     }
+    add_lbl = "[+ Add current dir to favorites]"
+    for k in 0..add_lbl.len { arena.wr8(bp + k, add_lbl[k]) }
+    mdl.md_list_add_tag(bp, add_lbl.len, -2)
+    con_lbl = "[+ Connect FTP / SCP (Ctrl+N)]"
+    for k in 0..con_lbl.len { arena.wr8(bp + k, con_lbl[k]) }
+    mdl.md_list_add_tag(bp, con_lbl.len, -3)
     g_act_dirty = 1
     return 0
 }
@@ -552,7 +707,8 @@ fn act_drives_open(target_pane: i64) -> i64 {
 @no_alloc
 fn act_hotlist_open(p: i64) -> i64 {
     ops.ops_hot_seed()
-    mdl.md_open_list(mdl.MD_L_HOTLIST, "Directory hotlist", "Enter go | Esc close")
+    mdl.md_open_list(mdl.MD_L_HOTLIST, "Directory hotlist", "Enter jump | Del remove | Esc close")
+    mdl.md_set_arg(p)
     bp = sys.slice_ptr(_act_tmp[0..1024])
     for i in 0..ops.ops_hot_count() {
         # "name    /full/path" so the list is readable at a glance
@@ -577,6 +733,12 @@ fn act_hotlist_open(p: i64) -> i64 {
         }
         mdl.md_list_add_tag(bp, pos, i)
     }
+    add_lbl = "[+ Add current dir to favorites]"
+    for k in 0..add_lbl.len { arena.wr8(bp + k, add_lbl[k]) }
+    mdl.md_list_add_tag(bp, add_lbl.len, -2)
+    con_lbl = "[+ Connect FTP / SCP (Ctrl+N)]"
+    for k in 0..con_lbl.len { arena.wr8(bp + k, con_lbl[k]) }
+    mdl.md_list_add_tag(bp, con_lbl.len, -3)
     g_act_dirty = 1
     return 0
 }
@@ -668,9 +830,17 @@ fn act_list_pick(p: i64) -> i64 {
         return 0
     }
     if sub == mdl.MD_L_DRIVES {
-        if tag < 0 { return 0 }
+        if tag == -1 { return 0 }
         tp = mdl.md_arg()
         if tp != 0 and tp != 1 { tp = p }
+        if tag == -2 {
+            mdl.md_close()
+            return act_hotadd_open(tp)
+        }
+        if tag == -3 {
+            mdl.md_close()
+            return act_connect_open(tp)
+        }
         mdl.md_close()
         path = 0
         pl = 0
@@ -694,6 +864,10 @@ fn act_list_pick(p: i64) -> i64 {
         return 0
     }
     if sub == mdl.MD_L_HOTLIST {
+        if tag == -2 {
+            mdl.md_close()
+            return act_hotadd_open(p)
+        }
         mdl.md_close()
         path = ops.ops_hot_path_ptr(tag)
         pl = ops.ops_hot_path_len(tag)
@@ -978,6 +1152,41 @@ fn act_unpack_run(p: i64, name: i64, nl: i64) -> i64 {
 
 @no_alloc
 fn act_copy(p: i64) -> i64 {
+    if vfs.v_rem_on(p) != 0 {
+        cur = vfs.v_pget(p, 1)
+        if cur < 0 or cur >= vfs.v_pget(p, 0) { return 0 }
+        np = vfs.v_name_ptr(p, cur)
+        nl = vfs.v_eget(p, cur, 0)
+        if nl == 2 and arena.rd8(np) == 46 and arena.rd8(np + 1) == 46 { return 0 }
+        isd = 0
+        if vfs.v_eget(p, cur, 2) == 1 { isd = 1 }
+        rc = remote.rem_download(np, nl, isd, vfs.v_path_ptr(1 - p), vfs.v_path_len(1 - p))
+        if rc == 0 {
+            vfs.v_refresh(1 - p)
+            _act_set_msg("Downloaded from remote host.\n", 0)
+        } else {
+            _act_notice("FTP / SCP", "Remote download failed.\n", rc)
+        }
+        return 0
+    }
+    if vfs.v_rem_on(1 - p) != 0 {
+        cur = vfs.v_pget(p, 1)
+        if cur < 0 or cur >= vfs.v_pget(p, 0) { return 0 }
+        np = vfs.v_name_ptr(p, cur)
+        nl = vfs.v_eget(p, cur, 0)
+        if nl == 2 and arena.rd8(np) == 46 and arena.rd8(np + 1) == 46 { return 0 }
+        fl = vfs.v_copy_child_path(p, cur, _act_tmp.ptr, 1000)
+        isd = 0
+        if vfs.v_eget(p, cur, 2) == 1 { isd = 1 }
+        rc = remote.rem_upload(_act_tmp.ptr, fl, isd)
+        if rc == 0 {
+            _act_rem_sync(1 - p)
+            _act_set_msg("Uploaded to remote host.\n", 0)
+        } else {
+            _act_notice("FTP / SCP", "Remote upload failed.\n", rc)
+        }
+        return 0
+    }
     r = task.task_start(task.TK_OP_COPY, p, 1 - p)
     if r < 0 {
         _act_notice("Copy", "Nothing to copy.\n", r)
@@ -998,6 +1207,22 @@ fn act_move(p: i64) -> i64 {
     ui_shell.ui_set_console(1)
     g_act_dirty = 1
     return 0
+}
+
+fn act_apps_add_open() -> i64 {
+    g_app_new_name_len = 0
+    g_app_new_cmd_len = 0
+    mdl.md_open_prompt(mdl.MD_P_APP_NAME, "New app 1/3 — name", "Enter next | Esc cancel", 0, 0)
+    g_act_dirty = 1
+    return 0
+}
+
+@no_alloc
+fn _app_dlg_store(dst: i64, cap: i64, src: i64, n: i64) -> i64 {
+    if n > cap - 1 { n = cap - 1 }
+    for i in 0..n { arena.wr8(dst + i, arena.rd8(src + i)) }
+    arena.wr8(dst + n, 0)
+    return n
 }
 
 @no_alloc
@@ -1024,6 +1249,22 @@ fn act_delete_open(p: i64) -> i64 {
 
 @no_alloc
 fn act_delete_run(p: i64) -> i64 {
+    if vfs.v_rem_on(p) != 0 {
+        cur = vfs.v_pget(p, 1)
+        if cur < 0 or cur >= vfs.v_pget(p, 0) { return 0 }
+        np = vfs.v_name_ptr(p, cur)
+        nl = vfs.v_eget(p, cur, 0)
+        isd = 0
+        if vfs.v_eget(p, cur, 2) == 1 { isd = 1 }
+        rc = remote.rem_delete(np, nl, isd)
+        if rc == 0 {
+            _act_rem_sync(p)
+            _act_set_msg("Deleted remote entry.\n", 0)
+        } else {
+            _act_notice("FTP / SCP", "Remote delete failed.\n", rc)
+        }
+        return 0
+    }
     r = task.task_start(task.TK_OP_DELETE, p, p)
     if r < 0 {
         _act_notice("Delete", "Nothing to delete.\n", r)
@@ -1053,6 +1294,21 @@ fn act_confirm_key(ch: i64) -> i64 {
             p = mdl.md_arg()
             mdl.md_close()
             return act_delete_run(p)
+        }
+        if ch == 110 or ch == 78 or ch == 27 {
+            mdl.md_close()
+            g_act_dirty = 1
+        }
+        return 0
+    }
+    if sub == mdl.MD_C_APP_DEL {
+        if ch == 121 or ch == 89 or ch == 10 {
+            idx = mdl.md_arg()
+            mdl.md_close()
+            apps.apps_del(idx)
+            _act_notice("Dock", "Entry removed from the dock and from strcomander.toml.\n", 0)
+            g_act_dirty = 1
+            return 0
         }
         if ch == 110 or ch == 78 or ch == 27 {
             mdl.md_close()
@@ -1228,14 +1484,30 @@ fn act_modal_key(kc: i64, ch: i64, p: i64) -> i64 {
         }
         if kc == 103 {
             mdl.md_sel_move(-1)
-            if mdl.md_item_tag(mdl.md_sel()) < 0 { mdl.md_sel_move(-1) }
+            if mdl.md_item_tag(mdl.md_sel()) == -1 { mdl.md_sel_move(-1) }
             g_act_dirty = 1
             return 1
         }
         if kc == 108 {
             mdl.md_sel_move(1)
-            if mdl.md_item_tag(mdl.md_sel()) < 0 { mdl.md_sel_move(1) }
+            if mdl.md_item_tag(mdl.md_sel()) == -1 { mdl.md_sel_move(1) }
             g_act_dirty = 1
+            return 1
+        }
+        if kc == 111 {
+            sub = mdl.md_sub()
+            tag = mdl.md_item_tag(mdl.md_sel())
+            if sub == mdl.MD_L_DRIVES and tag >= 1000 {
+                tp = mdl.md_arg()
+                ops.ops_hot_remove(tag - 1000)
+                act_drives_open(tp)
+                return 1
+            }
+            if sub == mdl.MD_L_HOTLIST and tag >= 0 {
+                ops.ops_hot_remove(tag)
+                act_hotlist_open(p)
+                return 1
+            }
             return 1
         }
         if kc == 104 {
@@ -1322,6 +1594,10 @@ fn act_key(kc: i64, ctrl: i64, alt: i64, shift: i64, ch: i64, p: i64) -> i64 {
     if keys.k_goto(kc, ctrl, alt, shift) == 1 {
         ui_shell.ui_goto_open(p)
         g_act_dirty = 1
+        return 1
+    }
+    if keys.k_connect(kc, ctrl, alt, shift) == 1 {
+        act_connect_open(p)
         return 1
     }
     if keys.k_drives_left(kc, ctrl, alt, shift) == 1 {
@@ -1454,8 +1730,12 @@ fn act_key(kc: i64, ctrl: i64, alt: i64, shift: i64, ch: i64, p: i64) -> i64 {
         act_unpack_open(p)
         return 1
     }
-    # Enter inside an archive navigates / extracts instead of opening a file
+    # Enter inside remote (FTP/SCP) or archive navigates / downloads / extracts
     if kc == 28 and ctrl == 0 and alt == 0 and ui_shell.ui_cmd_len() == 0 {
+        if vfs.v_rem_on(p) != 0 {
+            act_rem_enter(p)
+            return 1
+        }
         if vfs.v_arch_on(p) == 1 {
             act_archive_key_enter(p)
             return 1
@@ -1471,10 +1751,16 @@ fn act_key(kc: i64, ctrl: i64, alt: i64, shift: i64, ch: i64, p: i64) -> i64 {
         }
         return 0
     }
-    # Backspace inside an archive walks up the member tree
-    if kc == 14 and ctrl == 0 and alt == 0 and vfs.v_arch_on(p) == 1 and ui_shell.ui_cmd_len() == 0 {
-        act_archive_back(p)
-        return 1
+    # Backspace inside remote (FTP/SCP) or archive walks up
+    if kc == 14 and ctrl == 0 and alt == 0 and ui_shell.ui_cmd_len() == 0 {
+        if vfs.v_rem_on(p) != 0 {
+            act_rem_back(p)
+            return 1
+        }
+        if vfs.v_arch_on(p) == 1 {
+            act_archive_back(p)
+            return 1
+        }
     }
     # classic function keys now drive the planned-task engine (progress + conflicts)
     if kc == 59 and ctrl == 0 and alt == 0 {
@@ -1533,6 +1819,7 @@ fn act_run(a: i64, arg: i64) -> i64 {
     if a == A_MKDIR { return act_mkdir_open(p) }
     if a == A_FIND { return act_find_open(p) }
     if a == A_CTX { return act_ctxmenu_open(arg) }
+    if a == A_APPS_ADD { return act_apps_add_open() }
     if a == A_FILTER { return act_filter_open(p) }
     if a == A_COMPARE { return act_compare(p) }
     if a == A_MREN { return act_mren_open(p) }
@@ -1550,6 +1837,7 @@ fn act_run(a: i64, arg: i64) -> i64 {
     if a == A_HOTLIST { return act_hotlist_open(p) }
     if a == A_DRIVES_L { return act_drives_open(0) }
     if a == A_DRIVES_R { return act_drives_open(1) }
+    if a == A_CONNECT { return act_connect_open(p) }
     if a == A_HOTADD { return act_hotadd_open(p) }
     if a == A_USERS { return act_usermenu_open(p) }
     if a == A_TOOLS {
