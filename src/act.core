@@ -1494,12 +1494,7 @@ fn act_clip_paste_editor() -> i64 {
 fn act_clip_paste_prompt() -> i64 {
     act_clip_sync_in()
     if clip.clip_has() == 0 { return 0 }
-    cp = clip.clip_ptr()
-    n = clip.clip_len()
-    for i in 0..n {
-        c = arena.rd8(cp + i)
-        if c >= 32 and c <= 126 { mdl.md_ch(c) }
-    }
+    mdl.md_insert_mem(clip.clip_ptr(), clip.clip_len())
     g_act_dirty = 1
     return 1
 }
@@ -1552,9 +1547,6 @@ fn act_ins_path(p: i64) -> i64 {
 fn act_modal_key(kc: i64, ch: i64, p: i64) -> i64 {
     kind = mdl.md_kind()
     if kind == 1 {
-        if kc == 47 and wayland.ctrl_down() == 1 {
-            return act_clip_paste_prompt()
-        }
         if kc == 1 {
             mdl.md_close()
             g_act_dirty = 1
@@ -1563,24 +1555,20 @@ fn act_modal_key(kc: i64, ch: i64, p: i64) -> i64 {
         if kc == 28 {
             return act_prompt_submit(p)
         }
-        if kc == 14 {
-            mdl.md_backspace()
-            # live quick-filter: reapply on every keystroke
-            if mdl.md_sub() == mdl.MD_P_FILTER {
-                vfs.v_set_filter(p, mdl.md_ptr(), mdl.md_len())
-                vfs.v_load_preview(p)
-            }
-            g_act_dirty = 1
-            return 1
+        r = mdl.md_key(kc, wayland.ctrl_down(), wayland.last_key_shift(), ch)
+        if r == 2 or r == 3 {
+            clip.clip_clear()
+            clip.clip_push(mdl.md_clip_ptr(), mdl.md_clip_len())
+            clip.clip_publish()
+        } else if r == 4 {
+            act_clip_paste_prompt()
         }
-        if ch >= 32 and ch <= 126 {
-            mdl.md_ch(ch)
+        if r > 0 {
             if mdl.md_sub() == mdl.MD_P_FILTER {
                 vfs.v_set_filter(p, mdl.md_ptr(), mdl.md_len())
                 vfs.v_load_preview(p)
             }
             g_act_dirty = 1
-            return 1
         }
         return 1
     }

@@ -1817,11 +1817,25 @@ fn _draw_modal(fw: i64, fh: i64, sc: i64) {
         ibh = 38 * sc
         fb.fb_box(ibx, iby, ibw, ibh, theme.c_bg(), theme.c_border_active())
         n = mdl.md_len()
+        cur = mdl.md_cursor()
         max_ch = (ibw - 24 * sc) / (8 * sc)
         start = 0
-        if n > max_ch and max_ch > 0 { start = n - max_ch }
-        tx = fb.fb_draw_mem(ibx + 10 * sc, iby + 11 * sc, mdl.md_ptr() + start, n - start, theme.c_text(), sc)
-        fb.fb_fill_rect(tx + 2 * sc, iby + 9 * sc, 2 * sc, 20 * sc, theme.c_accent())
+        if cur > max_ch and max_ch > 0 { start = cur - max_ch }
+        if start + max_ch < n and cur == n and max_ch > 0 { start = n - max_ch }
+        vis = n - start
+        if vis > max_ch and max_ch > 0 { vis = max_ch }
+        if mdl.md_has_sel() == 1 {
+            ss = mdl.md_sel_start() - start
+            se = mdl.md_sel_end() - start
+            if ss < 0 { ss = 0 }
+            if se > vis { se = vis }
+            if se > ss {
+                fb.fb_fill_rect(ibx + 10 * sc + ss * 8 * sc, iby + 8 * sc, (se - ss) * 8 * sc, 22 * sc, theme.c_cursor())
+            }
+        }
+        fb.fb_draw_mem(ibx + 10 * sc, iby + 11 * sc, mdl.md_ptr() + start, vis, theme.c_text(), sc)
+        cx_in = ibx + 10 * sc + (cur - start) * 8 * sc
+        fb.fb_fill_rect(cx_in, iby + 9 * sc, 2 * sc, 20 * sc, theme.c_accent())
         fb.fb_draw_mem(px + pad, py + ph - 36 * sc, mdl.md_hint_ptr(), mdl.md_hint_len(), theme.c_text_dim(), sc)
         _draw_pill_hit(px + pw - 190 * sc, py + ph - 42 * sc, 30 * sc, "Enter OK", theme.c_accent_bg(), theme.c_ok(), theme.c_border_active(), sc, 150, 0)
         _draw_pill_hit(px + pw - 100 * sc, py + ph - 42 * sc, 30 * sc, "Esc", theme.c_key_bg(), theme.c_text_dim(), theme.c_border(), sc, 151, 0)

@@ -8,6 +8,7 @@
 import std.arena
 import std.fmt
 import std.sys
+import std.text_input
 
 const MD_MAX_ITEMS = 256
 
@@ -62,7 +63,7 @@ buf _md_items[131072]
 
 var g_md_kind, g_md_sub, g_md_arg, g_md_len, g_md_cnt, g_md_sel, g_md_scroll, g_md_err: i64
 
-@no_alloc fn md_ptr() -> i64 = _md_buf.ptr
+@no_alloc fn md_ptr() -> i64 = text_input.ti_ptr(0)
 @no_alloc fn md_kind() -> i64 = g_md_kind
 @no_alloc fn md_sub() -> i64 = g_md_sub
 @no_alloc fn md_arg() -> i64 = g_md_arg
@@ -71,7 +72,11 @@ fn md_set_arg(v: i64) -> i64 {
     g_md_arg = v
     return v
 }
-@no_alloc fn md_len() -> i64 = g_md_len
+@no_alloc fn md_len() -> i64 = text_input.ti_len(0)
+@no_alloc fn md_cursor() -> i64 = text_input.ti_cursor(0)
+@no_alloc fn md_has_sel() -> i64 = text_input.ti_has_sel(0)
+@no_alloc fn md_sel_start() -> i64 = text_input.ti_sel_start(0)
+@no_alloc fn md_sel_end() -> i64 = text_input.ti_sel_end(0)
 @no_alloc fn md_cnt() -> i64 = g_md_cnt
 @no_alloc fn md_sel() -> i64 = g_md_sel
 @no_alloc fn md_scroll() -> i64 = g_md_scroll
@@ -121,7 +126,7 @@ fn md_close() -> i64 {
     g_md_sel = 0
     g_md_scroll = 0
     g_md_err = 0
-    arena.wr8(_md_buf.ptr, 0)
+    text_input.ti_reset(0)
     return 0
 }
 
@@ -134,7 +139,7 @@ fn md_open_prompt(sub: i64, title: []u8, hint: []u8, init_ptr: i64, init_len: i6
     g_md_sub = sub
     _md_title_set(title)
     md_set_hint(hint)
-    g_md_len = _md_set_str(_md_buf.ptr, 512, init_ptr, init_len)
+    g_md_len = text_input.ti_set(0, init_ptr, init_len)
     return 1
 }
 
@@ -161,23 +166,37 @@ fn md_open_confirm(sub: i64, title: []u8, hint: []u8, arg: i64) -> i64 {
 
 @no_alloc
 fn md_ch(ch: i64) -> i64 {
-    if ch < 32 or ch > 126 { return 0 }
-    if g_md_len >= 500 { return 0 }
-    p = _md_buf.ptr
-    arena.wr8(p + g_md_len, ch)
-    g_md_len += 1
-    arena.wr8(p + g_md_len, 0)
+    r = text_input.ti_insert_ch(0, ch)
+    g_md_len = text_input.ti_len(0)
     g_md_err = 0
-    return 1
+    return r
+}
+
+@no_alloc
+fn md_insert_mem(ptr: i64, n: i64) -> i64 {
+    r = text_input.ti_insert_mem(0, ptr, n)
+    g_md_len = text_input.ti_len(0)
+    g_md_err = 0
+    return r
 }
 
 @no_alloc
 fn md_backspace() -> i64 {
-    if g_md_len <= 0 { return 0 }
-    g_md_len -= 1
-    arena.wr8(_md_buf.ptr + g_md_len, 0)
-    return 1
+    r = text_input.ti_backspace(0)
+    g_md_len = text_input.ti_len(0)
+    return r
 }
+
+@no_alloc
+fn md_key(kc: i64, ctrl: i64, shift: i64, ch: i64) -> i64 {
+    r = text_input.ti_handle_key(0, kc, ctrl, shift, ch)
+    g_md_len = text_input.ti_len(0)
+    g_md_err = 0
+    return r
+}
+
+@no_alloc fn md_clip_ptr() -> i64 = text_input.ti_clip_ptr()
+@no_alloc fn md_clip_len() -> i64 = text_input.ti_clip_len()
 
 @no_alloc
 fn md_set_str(ptr: i64, len: i64) -> i64 {
