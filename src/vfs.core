@@ -4,6 +4,7 @@
 import std.arena
 import std.atomic
 import std.fs
+import std.string
 import std.sys
 
 # File kinds:
@@ -566,21 +567,13 @@ fn v_prev_hscroll_delta(delta: i64) -> i64 {
     return nh
 }
 
+# Długość napisu C — `std.string.find_byte` (v0.9.21: publiczne API `*_bytes`, wcześniej pętla lokalna).
 @no_alloc
-fn _c_len(ptr: i64) -> i64 {
-    i = 0
-    loop arena.rd8(ptr + i) != 0 and i < 510 { i += 1 }
-    return i
-}
+fn _c_len(ptr: i64) -> i64 = string.find_byte(ptr, 510, 0)
 
+# Porównanie bufora z literałem — `std.string.eq_bytes` (v0.9.21; było 6 linii pętli lokalnej).
 @no_alloc
-fn _eq_cstr(ptr: i64, n: i64, s: []u8) -> i64 {
-    if n != s.len { return 0 }
-    for i in 0..n {
-        if arena.rd8(ptr + i) != s[i] { return 0 }
-    }
-    return 1
-}
+fn _eq_cstr(ptr: i64, n: i64, s: []u8) -> i64 = string.eq_bytes(ptr, n, s)
 
 @no_alloc
 fn _ends_ext(ptr: i64, n: i64, ext: []u8) -> i64 {

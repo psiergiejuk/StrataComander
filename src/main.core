@@ -73,7 +73,8 @@ fn _run_wayland_loop(w: i64, h: i64) -> i64 {
                      log.log_err("Wayland: missing globals") }
             case -4 { print("strata-comander: create_shm_fd failed")
                      log.log_err("Wayland: create_shm_fd failed") }
-            else { print("strata-comander: Wayland compositor closed connection before xdg_surface.configure") }
+            else { print("strata-comander: Wayland compositor closed connection before xdg_surface.configure")
+                   log.log_err("Wayland: closed before xdg_surface.configure") }
         }
         return 1
     }
@@ -561,10 +562,14 @@ fn _log_dump() {
         print("")
     }
     print("--- end of log ---")
-    print("records: ")
-    print(log.log_stored())
-    print("dropped: ")
-    print(log.log_dropped())
+    nr = fmt.put_str(_lf_msg.ptr, 48, 0, "records: ")
+    nr = fmt.put_i64(_lf_msg.ptr, 48, nr, log.log_stored())
+    nr = fmt.put_byte(_lf_msg.ptr, 48, nr, 10)
+    sys.write(1, _lf_msg.ptr, nr)
+    nd = fmt.put_str(_lf_msg.ptr, 48, 0, "dropped: ")
+    nd = fmt.put_i64(_lf_msg.ptr, 48, nd, log.log_dropped())
+    nd = fmt.put_byte(_lf_msg.ptr, 48, nd, 10)
+    sys.write(1, _lf_msg.ptr, nd)
 }
 
 show_pal = 0

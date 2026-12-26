@@ -86,7 +86,7 @@ Current build: **~690 KB**, **11 779 lines** of STRATA across 22 modules.
 | `--dump-ppm FILE` | Render one frame headlessly and write it as a binary PPM, then exit |
 | `--printwd-file FILE` | Write the active panel's directory into `FILE` (mc `-P` equivalent; written at start-up and on exit) |
 | `--self-test-r45` | 28-check engine self-test (tabs, sort, filter, masks, rename, mren, compare, diff, find, copy/delete tasks, zip/tar, hotlist, keymap, modals, du) |
-| `--self-test-ui` | 68-check end-to-end action test (drives `act_run` / `act_modal_key`, the right-click menu and the editor, and verifies the resulting files) |
+| `--self-test-ui` | 75-check end-to-end action test (drives `act_run` / `act_modal_key`, the right-click menu and the editor, and verifies the resulting files) |
 | `--self-test-ops` | mkdir + copy + delete regression (`--left`/`--right`/`--select` required) |
 | `--self-test-mouse` | Mouse hit-testing, double-click edit, palette, quick-view, quit |
 | `--self-test-r44` | Quick-View scroll + command bar + recursive directory copy + guards |
@@ -149,7 +149,7 @@ the byte count.
 │ 1 dirs  2 files  20 B              │ 1 dirs  0 files  0 B                │
 ├ command line ───────────────────────────────────────────────────────────┤
 │ /tmp/l$ type command or cd <path>…                                      │
-├ console drawer (toggle Ctrl+O / Ctrl+X) ────────────────────────────────┤
+├ console drawer (toggle Ctrl+X) ─────────────────────────────────────────┤
 ├ bottom bar ─────────────────────────────────────────────────────────────┤
 │ [Alt+F3 View] [Alt+F4 Edit] [F5 Copy] [F6 Move] [F7 Mkdir] [F8 Del]      │
 │ [Tab Pane] [F10 Quit] [F1 Help]                       zero-libc | zero-heap│
@@ -163,8 +163,8 @@ the byte count.
   `KIND`), the file list, and a footer with `N dirs  M files  TOTAL` plus status badges.
 * **Command line** — always visible (MC style). Typing goes here; `Enter` runs the
   command; `cd <path>` changes the active panel.
-* **Console drawer** — command output, operation notices and error messages. `Ctrl+O`
-  or `Ctrl+X` toggles it. The drawer has two sources switched with `Ctrl+L`:
+* **Console drawer** — command output, operation notices and error messages. `Ctrl+X`
+  toggles it (`Ctrl+O` opens an external terminal in the active directory). The drawer has two sources switched with `Ctrl+L`:
   `OUTPUT` (raw result of the last operation) and `LOG` (structured ring of the last
   64 events, one per line, tagged `[D]`/`[I]`/`[W]`/`[E]`). Both views are
   tail-anchored, the mouse wheel scrolls them, and `Ctrl+K` clears both.
@@ -443,7 +443,8 @@ Without a compositor that exposes the data-device manager the buffer stays in-ap
 the status line says which of the two happened.
 | Command history | `Up` / `Down` while the command line has focus |
 | Clear the command line | `Esc` |
-| Toggle the console drawer | `Ctrl+O` / `Ctrl+X` |
+| Open external terminal in active dir | `Ctrl+O` |
+| Toggle the console drawer | `Ctrl+X` |
 | Switch drawer source OUTPUT ↔ LOG | `Ctrl+L` |
 | Clear OUTPUT drawer + log ring | `Ctrl+K` |
 | Scroll the drawer | mouse wheel (header shows `up N`) |
@@ -664,7 +665,7 @@ Panel clicks follow the mirror-image route: `ui_shell.ui_handle_click` emits
 | --- | --- |
 | Nothing happens on a shortcut | Another overlay owns the keyboard (press `Esc`), or the keymap profile removed that binding — use `Ctrl+P` (palette) |
 | Panel looks empty | A quick filter is still active — the footer shows `filter: …`; press `Ctrl+S` to clear |
-| `Operation finished with errors` | Check the console drawer (`Ctrl+O`); the task engine reports the first failing step |
+| `Operation finished with errors` | Check the console drawer (`Ctrl+X`); the task engine reports the first failing step |
 | Archive extraction refuses | Member larger than the 4 MiB buffer, or a path escaping the destination |
 | `cd` does not change the panel | The command line must start with `cd ` and the path must exist |
 
@@ -686,8 +687,6 @@ be re-read after the OUTPUT drawer has been overwritten by the next operation.
 
 `--dump-ppm` fixtures for visual review: `--console-log`, `--log-fill N`,
 `--out-fill N`, `--con-scroll N`.
-
----
 
 ---
 
@@ -746,7 +745,8 @@ be re-read after the OUTPUT drawer has been overwritten by the next operation.
 | `Alt+Enter` | Insert cursor name |
 | `Ctrl+Enter` | Insert full path |
 | `Ctrl+Shift+C` / `Ctrl+Shift+V` | Copy path(s) / paste |
-| `Ctrl+O` / `Ctrl+X` | Console drawer |
+| `Ctrl+O` | Open external terminal in active directory |
+| `Ctrl+X` | Toggle console drawer |
 | `Ctrl+L` | Drawer source: OUTPUT ↔ LOG |
 | `Ctrl+K` | Clear drawer + log |
 | `Ctrl+P` | Command palette |

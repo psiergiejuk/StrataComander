@@ -13,6 +13,7 @@
 //! Maks. 16 pozycji, zero heapu — wszystko w stałych buforach.
 
 import std.arena
+import std.string
 import std.file
 import std.image
 import std.sys
@@ -148,23 +149,9 @@ fn _ap_puts(dst: i64, at: i64, s: []u8) -> i64 {
 }
 
 # zwraca (offset<<32)|len po przycięciu białych znaków
+# Przycięcie białych znaków — `std.string.trim_bytes` (v0.9.21; było 15 linii pętli lokalnej).
 @no_alloc
-fn _ap_trim(p: i64, n: i64) -> i64 {
-    if n < 0 { n = 0 }
-    a = 0
-    loop a < n {
-        c = arena.rd8(p + a)
-        if c != 32 and c != 9 { break }
-        a += 1
-    }
-    b = n
-    loop b > a {
-        c = arena.rd8(p + b - 1)
-        if c != 32 and c != 9 and c != 10 and c != 13 { break }
-        b -= 1
-    }
-    return (a << 40) | (b - a)
-}
+fn _ap_trim(p: i64, n: i64) -> i64 = string.trim_bytes(p, n)
 
 # normalizuje klucz/wartość: przycina białe znaki po bokach, potem zdejmuje cudzysłowy
 @no_alloc

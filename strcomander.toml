@@ -37,7 +37,7 @@ keymap = "hybrid"
 [apps]
 "Terminal" = "foot"
 "Git log" = "git log --oneline -20"
-"Strata dev" = "/home/user/Strata-c8/build/strata dev status"
+"Strata dev" = "/home/user/Strata/build/strata dev status"
 "Disk usage" = "du -sh *"
 
 [app_icons]
