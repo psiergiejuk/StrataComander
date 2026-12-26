@@ -92,20 +92,13 @@ fn _ut_put(dir: []u8, name: []u8, body: []u8) -> i64 {
     return 0
 }
 
+# Kopiowanie do zapisywalnego slice'a — `std.string.copy_slice` (v0.9.22; wcześniej pętla `arena.wr8`).
 @no_alloc
-fn _ut_copy_into(dst: i64, lit: []u8) -> i64 {
-    for i in 0..lit.len { arena.wr8(dst + i, lit[i]) }
-    return lit.len
-}
+fn _ut_copy_into(dst: []u8, lit: []u8) -> i64 = string.copy_slice(dst, lit)
 
+# Porównanie bufora z literałem — `std.string.eq_bytes` (v0.9.22; wcześniej 6 linii pętli).
 @no_alloc
-fn _ut_cstr_eq(ptr: i64, n: i64, lit: []u8) -> i64 {
-    if n != lit.len { return 0 }
-    for i in 0..n {
-        if arena.rd8(ptr + i) != lit[i] { return 0 }
-    }
-    return 1
-}
+fn _ut_cstr_eq(ptr: i64, n: i64, lit: []u8) -> i64 = string.eq_bytes(ptr, n, lit)
 
 /// Types a literal string into the open modal / command line.
 @no_alloc
@@ -399,13 +392,13 @@ fn stest_ui() -> i64 {
 
     # 31/32. clipboard payload decoding (uri-list from a file manager, CRLF plain text)
     payload = "file:///tmp/a%20b.txt\r\nfile:///tmp/c.txt\r\n"
-    plen = _ut_copy_into(_ut_a.ptr, payload)
+    plen = _ut_copy_into(_ut_a[0..1024], payload)
     clip.clip_decode(_ut_a.ptr, plen, 1)
     ok_clip = 0
     if clip.clip_len() == 23 and _ut_cstr_eq(clip.clip_ptr(), clip.clip_len(), "/tmp/a b.txt /tmp/c.txt") == 1 { ok_clip = 1 }
     _ut_chk(31, ok_clip)
     payload2 = "line one\r\nline two"
-    plen2 = _ut_copy_into(_ut_a.ptr, payload2)
+    plen2 = _ut_copy_into(_ut_a[0..1024], payload2)
     clip.clip_decode(_ut_a.ptr, plen2, 0)
     ok_clip2 = 0
     if clip.clip_len() == 17 and _ut_cstr_eq(clip.clip_ptr(), clip.clip_len(), "line one\nline two") == 1 { ok_clip2 = 1 }
@@ -522,22 +515,22 @@ fn stest_ui() -> i64 {
 
     # 48-51. FTP & SCP remote VFS: URL parsing, PASV reply parsing, ls -la / LIST parsing, Ctrl+N prompt
     u1 = "ftp://bob:secret@127.0.0.1:2121/pub/files"
-    ul1 = _ut_copy_into(_ut_a.ptr, u1)
+    ul1 = _ut_copy_into(_ut_a[0..1024], u1)
     ok_r1 = 0
     if remote.rem_parse_url(_ut_a.ptr, ul1) == 1 and remote.rem_port() == 2121 and _ut_cstr_eq(remote.rem_host_ptr(), remote.rem_host_len(), "127.0.0.1") == 1 and _ut_cstr_eq(remote.rem_dir_ptr(), remote.rem_dir_len(), "/pub/files") == 1 { ok_r1 = 1 }
     _ut_chk(48, ok_r1)
     u2 = "scp://alice@server.local:2222/var/www"
-    ul2 = _ut_copy_into(_ut_a.ptr, u2)
+    ul2 = _ut_copy_into(_ut_a[0..1024], u2)
     ok_r2 = 0
     if remote.rem_parse_url(_ut_a.ptr, ul2) == 2 and remote.rem_port() == 2222 and _ut_cstr_eq(remote.rem_host_ptr(), remote.rem_host_len(), "server.local") == 1 and _ut_cstr_eq(remote.rem_dir_ptr(), remote.rem_dir_len(), "/var/www") == 1 { ok_r2 = 1 }
     _ut_chk(49, ok_r2)
     pv = "227 Entering Passive Mode (127,0,0,1,8,41).\r\n"
-    pvl = _ut_copy_into(_ut_a.ptr, pv)
+    pvl = _ut_copy_into(_ut_a[0..1024], pv)
     ok_r3 = 0
     if remote.rem_parse_pasv(_ut_a.ptr, pvl) == 1 and remote.rem_pasv_port() == 2089 { ok_r3 = 1 }
     _ut_chk(50, ok_r3)
     ls_out = "total 12\ndrwxr-xr-x 2 root root 4096 Dec 25 22:00 docs\n-rw-r--r-- 1 root root 1234 Dec 25 22:01 hello world.txt\n"
-    lsl = _ut_copy_into(_ut_a.ptr, ls_out)
+    lsl = _ut_copy_into(_ut_a[0..1024], ls_out)
     rcnt = remote.rem_parse_ls(_ut_a.ptr, lsl)
     ok_r4 = 0
     if rcnt == 2 and remote.rem_isdir(0) == 1 and _ut_cstr_eq(remote.rem_name_ptr(0), remote.rem_name_len(0), "docs") == 1 and remote.rem_isdir(1) == 0 and remote.rem_size(1) == 1234 and _ut_cstr_eq(remote.rem_name_ptr(1), remote.rem_name_len(1), "hello world.txt") == 1 { ok_r4 = 1 }
