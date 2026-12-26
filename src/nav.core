@@ -7,6 +7,7 @@
 //! walks forward again).
 
 import std.arena
+import std.mem
 import std.sys
 import vfs
 
@@ -42,15 +43,15 @@ fn _nav_hist_ptr(p: i64, i: i64) -> i64 {
 @no_alloc
 fn _nav_cstr_len(ptr: i64) -> i64 {
     i = 0
-    loop i < 500 and arena.rd8(ptr + i) != 0 { i += 1 }
+    loop i < 500 and mem.rd8(ptr + i) != 0 { i += 1 }
     return i
 }
 
 @no_alloc
 fn _nav_copy(src: i64, dst: i64) -> i64 {
     n = _nav_cstr_len(src)
-    for i in 0..n { arena.wr8(dst + i, arena.rd8(src + i)) }
-    arena.wr8(dst + n, 0)
+    for i in 0..n { mem.wr8(dst + i, mem.rd8(src + i)) }
+    mem.wr8(dst + n, 0)
     return n
 }
 
@@ -59,7 +60,7 @@ fn _nav_eq(a: i64, b: i64) -> i64 {
     n = _nav_cstr_len(a)
     if n != _nav_cstr_len(b) { return 0 }
     for i in 0..n {
-        if arena.rd8(a + i) != arena.rd8(b + i) { return 0 }
+        if mem.rd8(a + i) != mem.rd8(b + i) { return 0 }
     }
     return 1
 }
@@ -179,7 +180,7 @@ fn tabs_label_len(p: i64, i: i64) -> i64 {
     if n <= 1 { return n }
     st = 0
     for k in 0..n {
-        if arena.rd8(tp + k) == 47 { st = k + 1 }
+        if mem.rd8(tp + k) == 47 { st = k + 1 }
     }
     if st >= n { return 1 }
     return n - st
@@ -191,7 +192,7 @@ fn tabs_label_ptr(p: i64, i: i64) -> i64 {
     n = _nav_cstr_len(tp)
     st = 0
     for k in 0..n {
-        if arena.rd8(tp + k) == 47 { st = k + 1 }
+        if mem.rd8(tp + k) == 47 { st = k + 1 }
     }
     if st >= n { return tp + n - 1 }
     return tp + st

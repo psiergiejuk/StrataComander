@@ -66,7 +66,7 @@ fn _ar_nptr(i: i64) -> i64 {
 }
 
 @no_alloc
-fn _ar_rd8(p: i64) -> i64 = arena.rd8(p)
+fn _ar_rd8(p: i64) -> i64 = mem.rd8(p)
 
 @no_alloc fn _ar_rd16(base: i64, off: i64) -> i64 = fs.rd_u16(base + off)
 @no_alloc fn _ar_rd32(base: i64, off: i64) -> i64 = fs.rd_u32(base + off)
@@ -78,7 +78,7 @@ fn _ar_rd8(p: i64) -> i64 = arena.rd8(p)
 fn _ar_octal(p: i64, n: i64) -> i64 {
     v = 0
     for i in 0..n {
-        c = arena.rd8(p + i)
+        c = mem.rd8(p + i)
         if c >= 48 and c <= 55 {
             v = v * 8 + (c - 48)
         } else if c == 0 or c == 32 {
@@ -115,11 +115,11 @@ fn _ar_store_name(src: i64, n: i64) -> i64 {
     start = off
     i = 0
     loop i < n and off < 32000 {
-        arena.wr8(base + off, arena.rd8(src + i))
+        mem.wr8(base + off, mem.rd8(src + i))
         off += 1
         i += 1
     }
-    arena.wr8(base + off, 0)
+    mem.wr8(base + off, 0)
     g_ar_noff = off + 1
     return start
 }
@@ -134,17 +134,17 @@ fn _ar_parse_tar(base: i64, len: i64) -> i64 {
         hdr = base + pos
         zero = 1
         for i in 0..512 {
-            if arena.rd8(hdr + i) != 0 {
+            if mem.rd8(hdr + i) != 0 {
                 zero = 0
                 break
             }
         }
         if zero == 1 { break }
-        tflag = arena.rd8(hdr + 156)
+        tflag = mem.rd8(hdr + 156)
         nl = 0
-        loop nl < 100 and arena.rd8(hdr + nl) != 0 { nl += 1 }
+        loop nl < 100 and mem.rd8(hdr + nl) != 0 { nl += 1 }
         pfxl = 0
-        loop pfxl < 155 and arena.rd8(hdr + 345 + pfxl) != 0 { pfxl += 1 }
+        loop pfxl < 155 and mem.rd8(hdr + 345 + pfxl) != 0 { pfxl += 1 }
         sz = _ar_octal(hdr + 124, 12)
         dataoff = pos + 512
         blocks = (sz + 511) / 512
@@ -154,16 +154,16 @@ fn _ar_parse_tar(base: i64, len: i64) -> i64 {
         nptr = hdr
         if pfxl > 0 {
             sp = _ar_scratch.ptr
-            for i in 0..pfxl { arena.wr8(sp + i, arena.rd8(hdr + 345 + i)) }
-            arena.wr8(sp + pfxl, 47)
-            for i in 0..nl { arena.wr8(sp + pfxl + 1 + i, arena.rd8(hdr + i)) }
-            arena.wr8(sp + pfxl + 1 + nl, 0)
+            for i in 0..pfxl { mem.wr8(sp + i, mem.rd8(hdr + 345 + i)) }
+            mem.wr8(sp + pfxl, 47)
+            for i in 0..nl { mem.wr8(sp + pfxl + 1 + i, mem.rd8(hdr + i)) }
+            mem.wr8(sp + pfxl + 1 + nl, 0)
             nptr = sp
             nl = pfxl + 1 + nl
         }
         isdir = 0
         if tflag == 53 { isdir = 1 }
-        if arena.rd8(nptr + nl - 1) == 47 { isdir = 1 }
+        if mem.rd8(nptr + nl - 1) == 47 { isdir = 1 }
         if g_ar_cnt >= AR_MAX_ENTS { break }
         i = g_ar_cnt
         are.noff[i] = _ar_store_name(nptr, nl)
@@ -184,19 +184,19 @@ fn _ar_parse_tar(base: i64, len: i64) -> i64 {
 @no_alloc
 fn _ar_gunzip(base: i64, len: i64) -> i64 {
     if len < 18 { return -1 }
-    if arena.rd8(base) != 31 or arena.rd8(base + 1) != 139 { return -1 }
-    flg = arena.rd8(base + 3)
+    if mem.rd8(base) != 31 or mem.rd8(base + 1) != 139 { return -1 }
+    flg = mem.rd8(base + 3)
     off = 10
     if (flg & 4) != 0 {
-        xlen = arena.rd8(base + off) | (arena.rd8(base + off + 1) << 8)
+        xlen = mem.rd8(base + off) | (mem.rd8(base + off + 1) << 8)
         off += 2 + xlen
     }
     if (flg & 8) != 0 {
-        loop off < len and arena.rd8(base + off) != 0 { off += 1 }
+        loop off < len and mem.rd8(base + off) != 0 { off += 1 }
         off += 1
     }
     if (flg & 16) != 0 {
-        loop off < len and arena.rd8(base + off) != 0 { off += 1 }
+        loop off < len and mem.rd8(base + off) != 0 { off += 1 }
         off += 1
     }
     if (flg & 2) != 0 { off += 2 }
@@ -206,9 +206,9 @@ fn _ar_gunzip(base: i64, len: i64) -> i64 {
     # so copy it forward into the dedicated inflate buffer first.
     n = len - off
     ip = sys.slice_ptr(_ar_inf[0..4194304])
-    arena.wr8(ip, 120)
-    arena.wr8(ip + 1, 156)
-    for i in 0..n { arena.wr8(ip + 2 + i, arena.rd8(base + off + i)) }
+    mem.wr8(ip, 120)
+    mem.wr8(ip + 1, 156)
+    for i in 0..n { mem.wr8(ip + 2 + i, mem.rd8(base + off + i)) }
     op = sys.slice_ptr(_ar_raw[0..4194304])
     rc = compress.zlib_decompress(ip, n + 2, op, 4194300)
     return rc
@@ -226,7 +226,7 @@ fn _ar_parse_zip(base: i64, len: i64) -> i64 {
     eocd = -1
     i = len - 22
     loop i >= start {
-        if arena.rd8(base + i) == 80 and arena.rd8(base + i + 1) == 75 and arena.rd8(base + i + 2) == 5 and arena.rd8(base + i + 3) == 6 {
+        if mem.rd8(base + i) == 80 and mem.rd8(base + i + 1) == 75 and mem.rd8(base + i + 2) == 5 and mem.rd8(base + i + 3) == 6 {
             eocd = i
             break
         }
@@ -257,7 +257,7 @@ fn _ar_parse_zip(base: i64, len: i64) -> i64 {
             doff = loff + 30 + lnlen + lelen
         }
         isdir = 0
-        if nlen > 0 and arena.rd8(namep + nlen - 1) == 47 { isdir = 1 }
+        if nlen > 0 and mem.rd8(namep + nlen - 1) == 47 { isdir = 1 }
         are.noff[k] = _ar_store_name(namep, nlen)
         are.nlen[k] = nlen
         are.usize[k] = usize
@@ -284,16 +284,16 @@ fn ar_open(path: i64) -> i64 {
     n = _ar_read_file(path, base, 4194300)
     if n <= 0 { return AR_NONE }
     g_ar_len = n
-    if n >= 4 and arena.rd8(base) == 80 and arena.rd8(base + 1) == 75 and arena.rd8(base + 2) == 3 and arena.rd8(base + 3) == 4 {
+    if n >= 4 and mem.rd8(base) == 80 and mem.rd8(base + 1) == 75 and mem.rd8(base + 2) == 3 and mem.rd8(base + 3) == 4 {
         g_ar_fmt = AR_ZIP
         _ar_parse_zip(base, n)
         return g_ar_fmt
     }
-    if n >= 4 and arena.rd8(base) == 80 and arena.rd8(base + 1) == 75 and arena.rd8(base + 2) == 5 and arena.rd8(base + 3) == 6 {
+    if n >= 4 and mem.rd8(base) == 80 and mem.rd8(base + 1) == 75 and mem.rd8(base + 2) == 5 and mem.rd8(base + 3) == 6 {
         g_ar_fmt = AR_ZIP
         return g_ar_fmt
     }
-    if n >= 2 and arena.rd8(base) == 31 and arena.rd8(base + 1) == 139 {
+    if n >= 2 and mem.rd8(base) == 31 and mem.rd8(base + 1) == 139 {
         g_ar_fmt = AR_TGZ
         rc = _ar_gunzip(base, n)
         if rc <= 0 { return AR_NONE }
@@ -302,7 +302,7 @@ fn ar_open(path: i64) -> i64 {
         _ar_parse_tar(base2, rc)
         return g_ar_fmt
     }
-    if n >= 512 and arena.rd8(base + 257) == 117 and arena.rd8(base + 258) == 115 and arena.rd8(base + 259) == 116 and arena.rd8(base + 260) == 97 and arena.rd8(base + 261) == 114 {
+    if n >= 512 and mem.rd8(base + 257) == 117 and mem.rd8(base + 258) == 115 and mem.rd8(base + 259) == 116 and mem.rd8(base + 260) == 97 and mem.rd8(base + 261) == 114 {
         g_ar_fmt = AR_TAR
         _ar_parse_tar(base, n)
         return g_ar_fmt
@@ -323,10 +323,10 @@ fn ar_open(path: i64) -> i64 {
 fn ar_ext(path: i64) -> i64 {
     n = _ar_slen(path)
     if n < 4 { return 0 }
-    if n >= 4 and arena.rd8(path + n - 4) == 46 and arena.rd8(path + n - 3) == 122 and arena.rd8(path + n - 2) == 105 and arena.rd8(path + n - 1) == 112 { return 1 }
-    if n >= 4 and arena.rd8(path + n - 4) == 46 and arena.rd8(path + n - 3) == 116 and arena.rd8(path + n - 2) == 97 and arena.rd8(path + n - 1) == 114 { return 1 }
-    if n >= 7 and arena.rd8(path + n - 7) == 46 and arena.rd8(path + n - 6) == 116 and arena.rd8(path + n - 5) == 97 and arena.rd8(path + n - 4) == 114 and arena.rd8(path + n - 3) == 46 and arena.rd8(path + n - 2) == 103 and arena.rd8(path + n - 1) == 122 { return 1 }
-    if n >= 4 and arena.rd8(path + n - 4) == 46 and arena.rd8(path + n - 3) == 116 and arena.rd8(path + n - 2) == 103 and arena.rd8(path + n - 1) == 122 { return 1 }
+    if n >= 4 and mem.rd8(path + n - 4) == 46 and mem.rd8(path + n - 3) == 122 and mem.rd8(path + n - 2) == 105 and mem.rd8(path + n - 1) == 112 { return 1 }
+    if n >= 4 and mem.rd8(path + n - 4) == 46 and mem.rd8(path + n - 3) == 116 and mem.rd8(path + n - 2) == 97 and mem.rd8(path + n - 1) == 114 { return 1 }
+    if n >= 7 and mem.rd8(path + n - 7) == 46 and mem.rd8(path + n - 6) == 116 and mem.rd8(path + n - 5) == 97 and mem.rd8(path + n - 4) == 114 and mem.rd8(path + n - 3) == 46 and mem.rd8(path + n - 2) == 103 and mem.rd8(path + n - 1) == 122 { return 1 }
+    if n >= 4 and mem.rd8(path + n - 4) == 46 and mem.rd8(path + n - 3) == 116 and mem.rd8(path + n - 2) == 103 and mem.rd8(path + n - 1) == 122 { return 1 }
     return 0
 }
 
@@ -335,21 +335,21 @@ fn ar_ext(path: i64) -> i64 {
 fn _ar_mkdirs(base: i64, rel: i64, rel_len: i64) -> i64 {
     bp = _ar_path.ptr
     bl = _ar_slen(base)
-    for i in 0..bl { arena.wr8(bp + i, arena.rd8(base + i)) }
+    for i in 0..bl { mem.wr8(bp + i, mem.rd8(base + i)) }
     pos = bl
-    if pos > 0 and arena.rd8(bp + pos - 1) != 47 {
-        arena.wr8(bp + pos, 47)
+    if pos > 0 and mem.rd8(bp + pos - 1) != 47 {
+        mem.wr8(bp + pos, 47)
         pos += 1
     }
     for i in 0..rel_len {
-        if pos < 1000 { arena.wr8(bp + pos, arena.rd8(rel + i)) }
+        if pos < 1000 { mem.wr8(bp + pos, mem.rd8(rel + i)) }
         pos += 1
     }
-    arena.wr8(bp + pos, 0)
+    mem.wr8(bp + pos, 0)
     # second pass: create every intermediate directory (each prefix is copied to
     # _ar_scratch so the finished path in _ar_path is never modified).
     for j in bl..pos {
-        if arena.rd8(bp + j) == 47 and j > 1 { _ar_mk_one(bp, j) }
+        if mem.rd8(bp + j) == 47 and j > 1 { _ar_mk_one(bp, j) }
     }
     return pos
 }
@@ -357,8 +357,8 @@ fn _ar_mkdirs(base: i64, rel: i64, rel_len: i64) -> i64 {
 @no_alloc
 fn _ar_mk_one(bp: i64, n: i64) -> i64 {
     cp2 = _ar_scratch.ptr
-    for j in 0..n { arena.wr8(cp2 + j, arena.rd8(bp + j)) }
-    arena.wr8(cp2 + n, 0)
+    for j in 0..n { mem.wr8(cp2 + j, mem.rd8(bp + j)) }
+    mem.wr8(cp2 + n, 0)
     return sys.mkdir(cp2, 493)
 }
 
@@ -409,9 +409,9 @@ fn ar_extract(i: i64, dst_dir: i64) -> i64 {
                 base = sys.slice_ptr(_ar_raw[0..4194304])
                 if are.doff[k] + are.csize[k] > g_ar_len { return -6 }
                 ip = sys.slice_ptr(_ar_inf[0..4194304])
-                arena.wr8(ip, 120)
-                arena.wr8(ip + 1, 156)
-                for b in 0..are.csize[k] { arena.wr8(ip + 2 + b, arena.rd8(base + are.doff[k] + b)) }
+                mem.wr8(ip, 120)
+                mem.wr8(ip + 1, 156)
+                for b in 0..are.csize[k] { mem.wr8(ip + 2 + b, mem.rd8(base + are.doff[k] + b)) }
                 op = sys.slice_ptr(_ar_one[0..4194304])
                 out = compress.zlib_decompress(ip, are.csize[k] + 2, op, 4194300)
                 if out < 0 { return -7 }
@@ -483,9 +483,9 @@ fn ar_create_add(src_path: i64, name: i64, nl: i64) -> i64 {
     nstore = 32768 + i * 128
     b2 = sys.slice_ptr(_ar_names[0..65536])
     for k in 0..nl {
-        if k < 127 { arena.wr8(b2 + nstore + k, arena.rd8(name + k)) }
+        if k < 127 { mem.wr8(b2 + nstore + k, mem.rd8(name + k)) }
     }
-    arena.wr8(b2 + nstore + nl, 0)
+    mem.wr8(b2 + nstore + nl, 0)
     arcd.noff[i] = nstore
     g_ar_cdcnt += 1
     return 0

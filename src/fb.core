@@ -2,6 +2,7 @@
 //! Delegates rendering, clipping, `.rodata` 8x16 font, and P6 PPM export to `std.gfx`.
 
 import std.arena
+import std.mem
 import std.gfx
 
 buf _fb_num[24]
@@ -71,13 +72,13 @@ fn fb_draw_mem(x: i64, y: i64, ptr: i64, n: i64, col: i64, sc: i64) -> i64 {
     i = 0
     loop i < n {
         if cx >= g_clip_x1 { return cx }
-        c = arena.rd8(ptr + i)
+        c = mem.rd8(ptr + i)
         if c == 0 { return cx }
         if c == 9 {
             cx += step * 4
             i += 1
         } else if (c == 195 or c == 196 or c == 197) and i + 1 < n {
-            c2 = arena.rd8(ptr + i + 1)
+            c2 = mem.rd8(ptr + i + 1)
             m = 63
             if c == 195 and c2 == 179 { m = 111 }
             if c == 195 and c2 == 147 { m = 79 }
@@ -100,8 +101,8 @@ fn fb_draw_mem(x: i64, y: i64, ptr: i64, n: i64, col: i64, sc: i64) -> i64 {
             cx += step
             i += 2
         } else if c == 226 and i + 2 < n {
-            c2 = arena.rd8(ptr + i + 1)
-            c3 = arena.rd8(ptr + i + 2)
+            c2 = mem.rd8(ptr + i + 1)
+            c3 = mem.rd8(ptr + i + 2)
             m = 45
             if c2 == 134 and c3 == 146 { m = 62 }
             gfx.draw_char(cx, y, m, col, sc)
@@ -153,6 +154,6 @@ fn fb_save_ppm_str(s: []u8) -> i64 {
 fn fb_save_ppm(path_ptr: i64, path_len: i64) -> i64 {
     m = path_len
     if m > 511 { m = 511 }
-    for i in 0..m { _fb_path[i] = arena.rd8(path_ptr + i) }
+    for i in 0..m { _fb_path[i] = mem.rd8(path_ptr + i) }
     return gfx.save_ppm(_fb_path[0..m])
 }

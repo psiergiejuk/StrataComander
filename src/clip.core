@@ -5,6 +5,7 @@
 //! applications (`clip_publish` / `clip_pull`); without it the buffer stays in-app only.
 
 import std.arena
+import std.mem
 import std.sys
 import std.wayland
 
@@ -23,7 +24,7 @@ var g_cl_shared = 0
 @no_alloc
 fn clip_clear() -> i64 {
     g_cl_len = 0
-    arena.wr8(_cl_buf.ptr, 0)
+    mem.wr8(_cl_buf.ptr, 0)
     return 0
 }
 
@@ -33,9 +34,9 @@ fn clip_push(ptr: i64, n: i64) -> i64 {
     m = n
     if g_cl_len + m > 8000 { m = 8000 - g_cl_len }
     if m < 0 { m = 0 }
-    for i in 0..m { arena.wr8(bp + g_cl_len + i, arena.rd8(ptr + i)) }
+    for i in 0..m { mem.wr8(bp + g_cl_len + i, mem.rd8(ptr + i)) }
     g_cl_len += m
-    arena.wr8(bp + g_cl_len, 0)
+    mem.wr8(bp + g_cl_len, 0)
     return g_cl_len
 }
 
@@ -43,9 +44,9 @@ fn clip_push(ptr: i64, n: i64) -> i64 {
 fn clip_push_ch(ch: i64) -> i64 {
     if g_cl_len >= 8000 { return 0 }
     bp = _cl_buf.ptr
-    arena.wr8(bp + g_cl_len, ch)
+    mem.wr8(bp + g_cl_len, ch)
     g_cl_len += 1
-    arena.wr8(bp + g_cl_len, 0)
+    mem.wr8(bp + g_cl_len, 0)
     return g_cl_len
 }
 
@@ -54,12 +55,12 @@ fn clip_push_ch(ch: i64) -> i64 {
 fn clip_push_quoted(ptr: i64, n: i64) -> i64 {
     need_q = 0
     for i in 0..n {
-        c = arena.rd8(ptr + i)
+        c = mem.rd8(ptr + i)
         if c == 32 or c == 39 or c == 34 or c == 92 or c == 36 or c == 96 or c == 38 or c == 40 or c == 41 or c == 59 or c == 124 or c == 42 or c == 63 or c == 60 or c == 62 { need_q = 1 }
     }
     if need_q == 1 { clip_push_ch(39) }
     for i in 0..n {
-        c = arena.rd8(ptr + i)
+        c = mem.rd8(ptr + i)
         if need_q == 1 and c == 39 {
             clip_push_ch(39)
             clip_push_ch(92)
@@ -114,7 +115,7 @@ fn _cl_hex(c: i64) -> i64 {
 @no_alloc
 fn _cl_at(ptr: i64, lit: []u8) -> i64 {
     for k in 0..lit.len {
-        if arena.rd8(ptr + k) != lit[k] { return 0 }
+        if mem.rd8(ptr + k) != lit[k] { return 0 }
     }
     return 1
 }
@@ -136,7 +137,7 @@ fn clip_decode(src: i64, n: i64, is_uri: i64) -> i64 {
     i = 0
     # skip the "file://" scheme of a uri-list payload
     loop i < n {
-        c = arena.rd8(src + i)
+        c = mem.rd8(src + i)
         if is_uri == 1 and i + 7 <= n and _cl_at(src + i, "file://") == 1 {
             i += 7
             continue
@@ -149,8 +150,8 @@ fn clip_decode(src: i64, n: i64, is_uri: i64) -> i64 {
             continue
         }
         if c == 37 and i + 2 < n {
-            h1 = _cl_hex(arena.rd8(src + i + 1))
-            h2 = _cl_hex(arena.rd8(src + i + 2))
+            h1 = _cl_hex(mem.rd8(src + i + 1))
+            h2 = _cl_hex(mem.rd8(src + i + 2))
             if h1 >= 0 and h2 >= 0 {
                 clip_push_ch(h1 * 16 + h2)
                 i += 3
@@ -161,9 +162,9 @@ fn clip_decode(src: i64, n: i64, is_uri: i64) -> i64 {
         i += 1
     }
     # trim surrounding blanks
-    loop g_cl_len > 0 and (arena.rd8(_cl_buf.ptr + g_cl_len - 1) == 32 or arena.rd8(_cl_buf.ptr + g_cl_len - 1) == 10) {
+    loop g_cl_len > 0 and (mem.rd8(_cl_buf.ptr + g_cl_len - 1) == 32 or mem.rd8(_cl_buf.ptr + g_cl_len - 1) == 10) {
         g_cl_len -= 1
     }
-    arena.wr8(_cl_buf.ptr + g_cl_len, 0)
+    mem.wr8(_cl_buf.ptr + g_cl_len, 0)
     return g_cl_len
 }

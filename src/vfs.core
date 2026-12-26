@@ -2,6 +2,7 @@
 //! Uses Linux getdents64 + lstat; supports up to 1024 entries per panel (2048 total).
 
 import std.arena
+import std.mem
 import std.atomic
 import std.fs
 import std.string
@@ -78,15 +79,15 @@ fn _v_arch_path_refresh(p: i64) -> i64 {
     }
     tmp = _v_tmp.ptr
     m = al
-    for i in 0..al { arena.wr8(tmp + i, arena.rd8(ap + i)) }
-    if m > 0 and arena.rd8(tmp + m - 1) != 47 {
-        arena.wr8(tmp + m, 47)
+    for i in 0..al { mem.wr8(tmp + i, mem.rd8(ap + i)) }
+    if m > 0 and mem.rd8(tmp + m - 1) != 47 {
+        mem.wr8(tmp + m, 47)
         m += 1
     }
-    for i in 0..pl { arena.wr8(tmp + m + i, arena.rd8(pf + i)) }
+    for i in 0..pl { mem.wr8(tmp + m + i, mem.rd8(pf + i)) }
     m += pl
-    if m > 0 and arena.rd8(tmp + m - 1) == 47 { m -= 1 }
-    arena.wr8(tmp + m, 0)
+    if m > 0 and mem.rd8(tmp + m - 1) == 47 { m -= 1 }
+    mem.wr8(tmp + m, 0)
     v_set_path_ptr(p, tmp, m)
     return m
 }
@@ -122,8 +123,8 @@ fn _v_nbase(p: i64) -> i64 {
     fp = _build_child_tmp(p, np, nl)
     fl = _c_len(fp)
     if fl >= max_n { fl = max_n - 1 }
-    for i in 0..fl { arena.wr8(dst_ptr + i, arena.rd8(fp + i)) }
-    arena.wr8(dst_ptr + fl, 0)
+    for i in 0..fl { mem.wr8(dst_ptr + i, mem.rd8(fp + i)) }
+    mem.wr8(dst_ptr + fl, 0)
     return fl
 }
 
@@ -191,8 +192,8 @@ fn v_set_filter(p: i64, ptr: i64, len: i64) -> i64 {
     m = len
     if m > 120 { m = 120 }
     fp = _v_filter.ptr
-    for i in 0..m { arena.wr8(fp + i, arena.rd8(ptr + i)) }
-    arena.wr8(fp + m, 0)
+    for i in 0..m { mem.wr8(fp + i, mem.rd8(ptr + i)) }
+    mem.wr8(fp + m, 0)
     pst.filter_len[p] = m
     pst.cursor[p] = 0
     pst.scroll[p] = 0
@@ -201,7 +202,7 @@ fn v_set_filter(p: i64, ptr: i64, len: i64) -> i64 {
 
 @no_alloc
 fn v_filter_clear(p: i64) -> i64 {
-    arena.wr8(_v_filter.ptr, 0)
+    mem.wr8(_v_filter.ptr, 0)
     pst.filter_len[p] = 0
     return v_refresh(p)
 }
@@ -220,7 +221,7 @@ fn _v_contains_ci(hay_ptr: i64, hay_len: i64, pat_ptr: i64, pat_len: i64) -> i64
     for st in 0..last + 1 {
         ok = 1
         for j in 0..pat_len {
-            if _v_lower(arena.rd8(hay_ptr + st + j)) != _v_lower(arena.rd8(pat_ptr + j)) {
+            if _v_lower(mem.rd8(hay_ptr + st + j)) != _v_lower(mem.rd8(pat_ptr + j)) {
                 ok = 0
                 break
             }
@@ -241,17 +242,17 @@ fn _v_glob(ptr: i64, n: i64, pat: i64, pl: i64) -> i64 {
     star = -1
     match_i = 0
     loop i < n {
-        if j < pl and arena.rd8(pat + j) == 63 {
+        if j < pl and mem.rd8(pat + j) == 63 {
             i += 1
             j += 1
             continue
         }
-        if j < pl and _v_lower(arena.rd8(pat + j)) == _v_lower(arena.rd8(ptr + i)) {
+        if j < pl and _v_lower(mem.rd8(pat + j)) == _v_lower(mem.rd8(ptr + i)) {
             i += 1
             j += 1
             continue
         }
-        if j < pl and arena.rd8(pat + j) == 42 {
+        if j < pl and mem.rd8(pat + j) == 42 {
             star = j
             j += 1
             match_i = i
@@ -265,7 +266,7 @@ fn _v_glob(ptr: i64, n: i64, pat: i64, pl: i64) -> i64 {
         }
         return 0
     }
-    loop j < pl and arena.rd8(pat + j) == 42 { j += 1 }
+    loop j < pl and mem.rd8(pat + j) == 42 { j += 1 }
     if j >= pl { return 1 }
     return 0
 }
@@ -382,19 +383,19 @@ fn v_du(ptr: i64, depth: i64) -> i64 {
                 cp = _v_du_path.ptr
                 pl = _c_len(ptr)
                 if pl > 500 { pl = 500 }
-                for i in 0..pl { arena.wr8(cp + i, arena.rd8(ptr + i)) }
+                for i in 0..pl { mem.wr8(cp + i, mem.rd8(ptr + i)) }
                 pos = pl
-                if pos > 0 and arena.rd8(cp + pos - 1) != 47 {
-                    arena.wr8(cp + pos, 47)
+                if pos > 0 and mem.rd8(cp + pos - 1) != 47 {
+                    mem.wr8(cp + pos, 47)
                     pos += 1
                 }
                 for i in 0..nl {
                     if pos < 1000 {
-                        arena.wr8(cp + pos, arena.rd8(np + i))
+                        mem.wr8(cp + pos, mem.rd8(np + i))
                         pos += 1
                     }
                 }
-                arena.wr8(cp + pos, 0)
+                mem.wr8(cp + pos, 0)
                 if sys.lstat(cp, sp) == 0 {
                     ft = fs.rd_u32(sp + 24) & 61440
                     if ft == 16384 {
@@ -448,12 +449,12 @@ fn v_sel_recalc(p: i64) -> i64 {
 
 @no_alloc
 fn v_child_path_into(p: i64, idx: i64, dst: i64, cap: i64) -> i64 {
-    if idx < 0 or idx >= pst.count[p] { arena.wr8(dst, 0) return 0 }
+    if idx < 0 or idx >= pst.count[p] { mem.wr8(dst, 0) return 0 }
     fp = _build_child_tmp(p, v_name_ptr(p, idx), ents.name_len[p * 1024 + idx])
     fl = _c_len(fp)
     if fl > cap - 1 { fl = cap - 1 }
-    for i in 0..fl { arena.wr8(dst + i, arena.rd8(fp + i)) }
-    arena.wr8(dst + fl, 0)
+    for i in 0..fl { mem.wr8(dst + i, mem.rd8(fp + i)) }
+    mem.wr8(dst + fl, 0)
     return fl
 }
 
@@ -481,7 +482,7 @@ fn v_swap_panels() -> i64 {
     bc = pst.cursor[1]
     tsl = _v_tmp[0..1024]
     tp = sys.slice_ptr(tsl)
-    for i in 0..al { arena.wr8(tp + i, arena.rd8(a + i)) }
+    for i in 0..al { mem.wr8(tp + i, mem.rd8(a + i)) }
     # v_set_path takes a *pane index*, not a buffer pointer
     v_set_path(0, b, bl)
     v_set_path(1, tp, al)
@@ -501,8 +502,8 @@ fn v_copy_path(p: i64, dst: i64, cap: i64) -> i64 {
     pp = _v_pptr(p)
     pl = pst.plen[p]
     if pl > cap - 1 { pl = cap - 1 }
-    for i in 0..pl { arena.wr8(dst + i, arena.rd8(pp + i)) }
-    arena.wr8(dst + pl, 0)
+    for i in 0..pl { mem.wr8(dst + i, mem.rd8(pp + i)) }
+    mem.wr8(dst + pl, 0)
     return pl
 }
 
@@ -580,7 +581,7 @@ fn _ends_ext(ptr: i64, n: i64, ext: []u8) -> i64 {
     if n < ext.len { return 0 }
     off = n - ext.len
     for i in 0..ext.len {
-        c = arena.rd8(ptr + off + i)
+        c = mem.rd8(ptr + off + i)
         if c >= 65 and c <= 90 { c += 32 }
         if c != ext[i] { return 0 }
     }
@@ -609,9 +610,9 @@ fn v_set_path(p: i64, ptr: i64, n: i64) -> i64 {
     m = n
     if m > 500 { m = 500 }
     dst = _v_pptr(p)
-    for i in 0..m { arena.wr8(dst + i, arena.rd8(ptr + i)) }
-    loop m > 1 and arena.rd8(dst + m - 1) == 47 { m -= 1 }
-    arena.wr8(dst + m, 0)
+    for i in 0..m { mem.wr8(dst + i, mem.rd8(ptr + i)) }
+    loop m > 1 and mem.rd8(dst + m - 1) == 47 { m -= 1 }
+    mem.wr8(dst + m, 0)
     pst.plen[p] = m
     return m
 }
@@ -621,9 +622,9 @@ fn v_set_path_ptr(p: i64, ptr: i64, len: i64) -> i64 {
     m = len
     if m > 500 { m = 500 }
     dst = _v_pptr(p)
-    for i in 0..m { arena.wr8(dst + i, arena.rd8(ptr + i)) }
-    loop m > 1 and arena.rd8(dst + m - 1) == 47 { m -= 1 }
-    arena.wr8(dst + m, 0)
+    for i in 0..m { mem.wr8(dst + i, mem.rd8(ptr + i)) }
+    loop m > 1 and mem.rd8(dst + m - 1) == 47 { m -= 1 }
+    mem.wr8(dst + m, 0)
     pst.plen[p] = m
     return m
 }
@@ -637,10 +638,10 @@ fn v_set_path_str(p: i64, s: []u8) -> i64 {
         rc = sys.getcwd(tp, 500)
         gl = 0
         if rc > 0 {
-            loop gl < 500 and arena.rd8(tp + gl) != 0 { gl += 1 }
+            loop gl < 500 and mem.rd8(tp + gl) != 0 { gl += 1 }
         }
         if gl > 0 {
-            for i in 0..gl { arena.wr8(dst + i, arena.rd8(tp + i)) }
+            for i in 0..gl { mem.wr8(dst + i, mem.rd8(tp + i)) }
             pos = gl
             # Strip leading "." or "./"
             off = 0
@@ -650,28 +651,28 @@ fn v_set_path_str(p: i64, s: []u8) -> i64 {
                 off = 2
             }
             if off < s.len {
-                if pos > 0 and arena.rd8(dst + pos - 1) != 47 {
-                    arena.wr8(dst + pos, 47)
+                if pos > 0 and mem.rd8(dst + pos - 1) != 47 {
+                    mem.wr8(dst + pos, 47)
                     pos += 1
                 }
                 for j in off..s.len {
                     if pos < 500 {
-                        arena.wr8(dst + pos, s[j])
+                        mem.wr8(dst + pos, s[j])
                         pos += 1
                     }
                 }
             }
-            loop pos > 1 and arena.rd8(dst + pos - 1) == 47 { pos -= 1 }
-            arena.wr8(dst + pos, 0)
+            loop pos > 1 and mem.rd8(dst + pos - 1) == 47 { pos -= 1 }
+            mem.wr8(dst + pos, 0)
             pst.plen[p] = pos
             return pos
         }
     }
     m = s.len
     if m > 500 { m = 500 }
-    for i in 0..m { arena.wr8(dst + i, s[i]) }
-    loop m > 1 and arena.rd8(dst + m - 1) == 47 { m -= 1 }
-    arena.wr8(dst + m, 0)
+    for i in 0..m { mem.wr8(dst + i, s[i]) }
+    loop m > 1 and mem.rd8(dst + m - 1) == 47 { m -= 1 }
+    mem.wr8(dst + m, 0)
     pst.plen[p] = m
     return m
 }
@@ -682,19 +683,19 @@ fn _build_child_tmp(p: i64, name_ptr: i64, name_len: i64) -> i64 {
     tp = sys.slice_ptr(tsl)
     pp = _v_pptr(p)
     pl = pst.plen[p]
-    for i in 0..pl { arena.wr8(tp + i, arena.rd8(pp + i)) }
+    for i in 0..pl { mem.wr8(tp + i, mem.rd8(pp + i)) }
     pos = pl
-    if pos > 0 and arena.rd8(tp + pos - 1) != 47 {
-        arena.wr8(tp + pos, 47)
+    if pos > 0 and mem.rd8(tp + pos - 1) != 47 {
+        mem.wr8(tp + pos, 47)
         pos += 1
     }
     for i in 0..name_len {
         if pos < 1020 {
-            arena.wr8(tp + pos, arena.rd8(name_ptr + i))
+            mem.wr8(tp + pos, mem.rd8(name_ptr + i))
             pos += 1
         }
     }
-    arena.wr8(tp + pos, 0)
+    mem.wr8(tp + pos, 0)
     return tp
 }
 
@@ -740,19 +741,19 @@ fn _cmp_entries(a: i64, b: i64, p: i64, smode: i64) -> i64 {
         # extension-first ordering (MC Ctrl+F4): compare the part after the last dot
         ea = ents.name_len[a]
         for i in 0..ents.name_len[a] {
-            if arena.rd8(nb + ents.name_off[a] + i) == 46 { ea = i }
+            if mem.rd8(nb + ents.name_off[a] + i) == 46 { ea = i }
         }
         eb = ents.name_len[b]
         for i in 0..ents.name_len[b] {
-            if arena.rd8(nb + ents.name_off[b] + i) == 46 { eb = i }
+            if mem.rd8(nb + ents.name_off[b] + i) == 46 { eb = i }
         }
         sa = ents.name_len[a] - ea
         sb = ents.name_len[b] - eb
         ml = sa
         if sb < ml { ml = sb }
         for i in 0..ml {
-            ca = _v_lower(arena.rd8(nb + ents.name_off[a] + ea + i))
-            cb = _v_lower(arena.rd8(nb + ents.name_off[b] + eb + i))
+            ca = _v_lower(mem.rd8(nb + ents.name_off[a] + ea + i))
+            cb = _v_lower(mem.rd8(nb + ents.name_off[b] + eb + i))
             if ca != cb {
                 if desc == 1 {
                     if ca > cb { return -1 }
@@ -778,8 +779,8 @@ fn _cmp_entries(a: i64, b: i64, p: i64, smode: i64) -> i64 {
     ml = la
     if lb < ml { ml = lb }
     for i in 0..ml {
-        ca = arena.rd8(pa + i)
-        cb = arena.rd8(pb + i)
+        ca = mem.rd8(pa + i)
+        cb = mem.rd8(pb + i)
         if ca >= 65 and ca <= 90 { ca += 32 }
         if cb >= 65 and cb <= 90 { cb += 32 }
         if ca != cb {
@@ -840,9 +841,9 @@ fn v_rem_begin(p: i64, proto: i64, url_ptr: i64, url_len: i64) -> i64 {
     v_set_path_ptr(p, url_ptr, url_len)
     base = p * 1024
     nb = _v_nbase(p)
-    arena.wr8(nb, 46)
-    arena.wr8(nb + 1, 46)
-    arena.wr8(nb + 2, 0)
+    mem.wr8(nb, 46)
+    mem.wr8(nb + 1, 46)
+    mem.wr8(nb + 2, 0)
     ents.name_off[base] = 0
     ents.name_len[base] = 2
     ents.size[base] = 0
@@ -873,8 +874,8 @@ fn v_rem_push(p: i64, np: i64, nl: i64, sz: i64, isdir: i64) -> i64 {
         npos = ents.name_off[prev] + ents.name_len[prev] + 1
     }
     if npos + nl + 1 >= 32700 { return 0 }
-    for i in 0..nl { arena.wr8(nb + npos + i, arena.rd8(np + i)) }
-    arena.wr8(nb + npos + nl, 0)
+    for i in 0..nl { mem.wr8(nb + npos + i, mem.rd8(np + i)) }
+    mem.wr8(nb + npos + nl, 0)
     slot = base + cnt
     ents.name_off[slot] = npos
     ents.name_len[slot] = nl
@@ -929,7 +930,7 @@ fn v_arch_exit(p: i64) -> i64 {
     rl = pst.areal_len[p]
     v_set_path(p, rp, rl)
     pst.aprefix_len[p] = 0
-    arena.wr8(_v_aprefix_ptr(p), 0)
+    mem.wr8(_v_aprefix_ptr(p), 0)
     pst.cursor[p] = 0
     pst.scroll[p] = 0
     pst.filter_len[p] = 0
@@ -949,12 +950,12 @@ fn v_arch_enter(p: i64, apath: i64, alen: i64) -> i64 {
     if fmtv == 0 { return -1 }
     pst.amode[p] = 1
     pst.aprefix_len[p] = 0
-    arena.wr8(_v_aprefix_ptr(p), 0)
+    mem.wr8(_v_aprefix_ptr(p), 0)
     ap = _v_apath_ptr(p)
     for i in 0..alen {
-        if i < 1000 { arena.wr8(ap + i, arena.rd8(apath + i)) }
+        if i < 1000 { mem.wr8(ap + i, mem.rd8(apath + i)) }
     }
-    arena.wr8(ap + alen, 0)
+    mem.wr8(ap + alen, 0)
     # pane path = <archive path>
     v_set_path(p, apath, alen)
     pst.cursor[p] = 0
@@ -982,11 +983,11 @@ fn v_arch_descend(p: i64, name: i64, nl: i64) -> i64 {
     pl = pst.aprefix_len[p]
     if pl + nl + 2 >= 500 { return -1 }
     for i in 0..nl {
-        arena.wr8(ap + pl + i, arena.rd8(name + i))
+        mem.wr8(ap + pl + i, mem.rd8(name + i))
     }
-    arena.wr8(ap + pl + nl, 47)
+    mem.wr8(ap + pl + nl, 47)
     pst.aprefix_len[p] = pl + nl + 1
-    arena.wr8(ap + pl + nl + 1, 0)
+    mem.wr8(ap + pl + nl + 1, 0)
     pst.cursor[p] = 0
     pst.scroll[p] = 0
     _v_arch_path_refresh(p)
@@ -1001,12 +1002,12 @@ fn v_arch_parent(p: i64) -> i64 {
     if pl <= 0 { return v_arch_exit(p) }
     ap = _v_aprefix_ptr(p)
     m = pl - 1
-    if m > 0 and arena.rd8(ap + m - 1) == 47 { m -= 1 }
+    if m > 0 and mem.rd8(ap + m - 1) == 47 { m -= 1 }
     cut = 0
     for i in 0..m {
-        if arena.rd8(ap + i) == 47 { cut = i + 1 }
+        if mem.rd8(ap + i) == 47 { cut = i + 1 }
     }
-    arena.wr8(ap + cut, 0)
+    mem.wr8(ap + cut, 0)
     pst.aprefix_len[p] = cut
     pst.cursor[p] = 0
     pst.scroll[p] = 0
@@ -1026,9 +1027,9 @@ fn v_arch_member(p: i64, idx: i64, dst: i64, cap: i64) -> i64 {
     np = v_name_ptr(p, cur)
     nl = v_eget(p, cur, 0)
     if pl + nl + 2 >= cap { return -1 }
-    for i in 0..pl { arena.wr8(dst + i, arena.rd8(ap + i)) }
-    for i in 0..nl { arena.wr8(dst + pl + i, arena.rd8(np + i)) }
-    arena.wr8(dst + pl + nl, 0)
+    for i in 0..pl { mem.wr8(dst + i, mem.rd8(ap + i)) }
+    for i in 0..nl { mem.wr8(dst + pl + i, mem.rd8(np + i)) }
+    mem.wr8(dst + pl + nl, 0)
     return pl + nl
 }
 
@@ -1043,7 +1044,7 @@ fn v_arch_member_index(p: i64, idx: i64) -> i64 {
             same = 1
             np = arch.ar_name_ptr(i)
             for j in 0..ml {
-                if arena.rd8(np + j) != arena.rd8(member + j) { same = 0 break }
+                if mem.rd8(np + j) != mem.rd8(member + j) { same = 0 break }
             }
             if same == 1 { return i }
         }
@@ -1062,9 +1063,9 @@ fn _v_arch_list(p: i64) -> i64 {
     tot_sz = 0
     dcnt = 0
     fcnt = 0
-    arena.wr8(nb, 46)
-    arena.wr8(nb + 1, 46)
-    arena.wr8(nb + 2, 0)
+    mem.wr8(nb, 46)
+    mem.wr8(nb + 1, 46)
+    mem.wr8(nb + 2, 0)
     ents.name_off[base] = 0
     ents.name_len[base] = 2
     ents.size[base] = 0
@@ -1082,13 +1083,13 @@ fn _v_arch_list(p: i64) -> i64 {
         if nl <= pl { continue }
         ok = 1
         for j in 0..pl {
-            if arena.rd8(np + j) != arena.rd8(pp + j) { ok = 0 break }
+            if mem.rd8(np + j) != mem.rd8(pp + j) { ok = 0 break }
         }
         if ok == 0 { continue }
         st = pl
         slash = 0
         for j in st..nl {
-            if arena.rd8(np + j) == 47 { slash = j break }
+            if mem.rd8(np + j) == 47 { slash = j break }
         }
         nm_len = nl - st
         isdir = 0
@@ -1099,7 +1100,7 @@ fn _v_arch_list(p: i64) -> i64 {
             isdir = 1
         }
         if nm_len <= 0 { continue }
-        if pst.show_hidden[p] == 1 and arena.rd8(np + st) == 46 { continue }
+        if pst.show_hidden[p] == 1 and mem.rd8(np + st) == 46 { continue }
         if pst.filter_len[p] > 0 {
             if _v_contains_ci(np + st, nm_len, _v_filter.ptr, pst.filter_len[p]) == 0 { continue }
         }
@@ -1110,7 +1111,7 @@ fn _v_arch_list(p: i64) -> i64 {
                 ko = ents.name_off[base + k]
                 same = 1
                 for j in 0..kl {
-                    if arena.rd8(nb + ko + j) != arena.rd8(np + st + j) { same = 0 break }
+                    if mem.rd8(nb + ko + j) != mem.rd8(np + st + j) { same = 0 break }
                 }
                 if same == 1 { dup = 1 break }
             }
@@ -1118,8 +1119,8 @@ fn _v_arch_list(p: i64) -> i64 {
         if dup == 1 { continue }
         if cnt >= 1024 { break }
         if npos + nm_len + 1 >= 32768 { break }
-        for j in 0..nm_len { arena.wr8(nb + npos + j, arena.rd8(np + st + j)) }
-        arena.wr8(nb + npos + nm_len, 0)
+        for j in 0..nm_len { mem.wr8(nb + npos + j, mem.rd8(np + st + j)) }
+        mem.wr8(nb + npos + nm_len, 0)
         idx = base + cnt
         ents.name_off[idx] = npos
         ents.name_len[idx] = nm_len
@@ -1181,9 +1182,9 @@ fn v_refresh(p: i64) -> i64 {
     has_toml = 0
 
     if pst.plen[p] > 1 {
-        arena.wr8(nb, 46)
-        arena.wr8(nb + 1, 46)
-        arena.wr8(nb + 2, 0)
+        mem.wr8(nb, 46)
+        mem.wr8(nb + 1, 46)
+        mem.wr8(nb + 2, 0)
         ents.name_off[base] = 0
         ents.name_len[base] = 2
         ents.size[base] = 0
@@ -1213,7 +1214,7 @@ fn v_refresh(p: i64) -> i64 {
                 nl = _c_len(np)
                 is_dot = 0
                 if _eq_cstr(np, nl, ".") == 1 or _eq_cstr(np, nl, "..") == 1 { is_dot = 1 }
-                if is_dot == 0 and pst.show_hidden[p] == 1 and arena.rd8(np) == 46 { is_dot = 1 }
+                if is_dot == 0 and pst.show_hidden[p] == 1 and mem.rd8(np) == 46 { is_dot = 1 }
                 if is_dot == 0 and pst.filter_len[p] > 0 {
                     if _v_contains_ci(np, nl, _v_filter.ptr, pst.filter_len[p]) == 0 { is_dot = 1 }
                 }
@@ -1229,8 +1230,8 @@ fn v_refresh(p: i64) -> i64 {
                         mt = atomic.load(sp + 88)
                     }
                     knd = _classify_name(np, nl, mode)
-                    for j in 0..nl { arena.wr8(nb + npos + j, arena.rd8(np + j)) }
-                    arena.wr8(nb + npos + nl, 0)
+                    for j in 0..nl { mem.wr8(nb + npos + j, mem.rd8(np + j)) }
+                    mem.wr8(nb + npos + nl, 0)
                     idx = base + cnt
                     ents.name_off[idx] = npos
                     ents.name_len[idx] = nl
@@ -1317,10 +1318,10 @@ fn v_go_parent(p: i64) -> i64 {
     if pl <= 1 { return 0 }
     last = 0
     for i in 0..pl {
-        if arena.rd8(pp + i) == 47 { last = i }
+        if mem.rd8(pp + i) == 47 { last = i }
     }
     if last == 0 { last = 1 }
-    arena.wr8(pp + last, 0)
+    mem.wr8(pp + last, 0)
     pst.plen[p] = last
     pst.cursor[p] = 0
     pst.scroll[p] = 0
@@ -1354,7 +1355,7 @@ fn v_select_by_name_ptr(p: i64, ptr: i64, n: i64) -> i64 {
                 ok = 1
                 np = v_name_ptr(p, i)
                 for j in 0..n {
-                    if arena.rd8(np + j) != arena.rd8(ptr + j) {
+                    if mem.rd8(np + j) != mem.rd8(ptr + j) {
                         ok = 0
                         break
                     }
@@ -1387,7 +1388,7 @@ fn _check_json_basic(ptr: i64, n: i64) -> i64 {
     in_str = 0
     esc = 0
     for i in 0..n {
-        c = arena.rd8(ptr + i)
+        c = mem.rd8(ptr + i)
         if in_str == 1 {
             if esc == 1 {
                 esc = 0
@@ -1434,8 +1435,8 @@ fn v_load_preview(p: i64) -> i64 {
     fl = _c_len(fp)
     ppsl = _v_prev_path[0..1024]
     ppp = sys.slice_ptr(ppsl)
-    for i in 0..fl { arena.wr8(ppp + i, arena.rd8(fp + i)) }
-    arena.wr8(ppp + fl, 0)
+    for i in 0..fl { mem.wr8(ppp + i, mem.rd8(fp + i)) }
+    mem.wr8(ppp + fl, 0)
     g_prev_path_len = fl
     fd = sys.open(ppp, 0, 0)
     if fd < 0 { return 0 }
@@ -1443,13 +1444,13 @@ fn v_load_preview(p: i64) -> i64 {
     sys.close(fd)
     if nr < 0 { nr = 0 }
     g_prev_len = nr
-    if nr >= 8 and arena.rd8(v_prev_ptr()) == 137 and arena.rd8(v_prev_ptr() + 1) == 80 and arena.rd8(v_prev_ptr() + 2) == 78 and arena.rd8(v_prev_ptr() + 3) == 71 {
+    if nr >= 8 and mem.rd8(v_prev_ptr()) == 137 and mem.rd8(v_prev_ptr() + 1) == 80 and mem.rd8(v_prev_ptr() + 2) == 78 and mem.rd8(v_prev_ptr() + 3) == 71 {
         g_prev_kind = 10
-    } else if nr >= 2 and arena.rd8(v_prev_ptr()) == 66 and arena.rd8(v_prev_ptr() + 1) == 77 {
+    } else if nr >= 2 and mem.rd8(v_prev_ptr()) == 66 and mem.rd8(v_prev_ptr() + 1) == 77 {
         g_prev_kind = 10
-    } else if nr >= 3 and arena.rd8(v_prev_ptr()) == 255 and arena.rd8(v_prev_ptr() + 1) == 216 and arena.rd8(v_prev_ptr() + 2) == 255 {
+    } else if nr >= 3 and mem.rd8(v_prev_ptr()) == 255 and mem.rd8(v_prev_ptr() + 1) == 216 and mem.rd8(v_prev_ptr() + 2) == 255 {
         g_prev_kind = 10
-    } else if nr >= 4 and arena.rd8(v_prev_ptr()) == 127 and arena.rd8(v_prev_ptr() + 1) == 69 and arena.rd8(v_prev_ptr() + 2) == 76 and arena.rd8(v_prev_ptr() + 3) == 70 {
+    } else if nr >= 4 and mem.rd8(v_prev_ptr()) == 127 and mem.rd8(v_prev_ptr() + 1) == 69 and mem.rd8(v_prev_ptr() + 2) == 76 and mem.rd8(v_prev_ptr() + 3) == 70 {
         g_prev_kind = 8
     }
     if nr >= 64 and atomic.load(v_prev_ptr()) == 3550894020640265299 {
@@ -1473,7 +1474,7 @@ fn v_load_preview(p: i64) -> i64 {
         lcnt = 1
         pp = v_prev_ptr()
         for li in 0..nr {
-            if arena.rd8(pp + li) == 10 { lcnt += 1 }
+            if mem.rd8(pp + li) == 10 { lcnt += 1 }
         }
         g_prev_lines = lcnt
     }

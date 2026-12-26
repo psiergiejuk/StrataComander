@@ -5,6 +5,7 @@
 //!                   [--no-inspector] [--palette] [--select NAME] [--dump-ppm OUT.ppm]
 
 import std.arena
+import std.mem
 import std.atomic
 import std.fmt
 import std.fs
@@ -48,7 +49,7 @@ fn _write_pwd_file(sp: []u8) -> i64 {
     buf _pw[1024]
     n = vfs.v_copy_path(0, _pw.ptr, 1000)
     if n <= 0 { return -1 }
-    arena.wr8(_pw.ptr + n, 10)
+    mem.wr8(_pw.ptr + n, 10)
     fd = sys.open(sys.slice_ptr(sp), 577, 420)
     if fd < 0 { return -1 }
     sys.write(fd, _pw.ptr, n + 1)
@@ -1031,7 +1032,7 @@ if self_test_r44 == 1 {
     r_sub = ui_shell.ui_cmd_submit()
     if r_sub == 1 and ops.ops_rc() == 0 and ops.ops_out_len() >= 8 { ok_cmd_run = 1 }
     op = ops.ops_out_ptr()
-    if ops.ops_out_len() >= 8 and arena.rd8(op) == 104 and arena.rd8(op + 1) == 105 and arena.rd8(op + 3) == 109 and arena.rd8(op + 4) == 99 { ok_cmd_out = 1 }
+    if ops.ops_out_len() >= 8 and mem.rd8(op) == 104 and mem.rd8(op + 1) == 105 and mem.rd8(op + 3) == 109 and mem.rd8(op + 4) == 99 { ok_cmd_out = 1 }
     ui_shell.ui_cmd_set_str("clear")
     ui_shell.ui_cmd_submit()
     if ui_shell.ui_get_state(4) == 0 { ok_cmd_clr = 1 }

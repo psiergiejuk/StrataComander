@@ -2,6 +2,7 @@
 //! Results are formatted into a static list that the modal engine displays.
 
 import std.arena
+import std.mem
 import std.fmt
 import std.fs
 import std.sys
@@ -42,8 +43,8 @@ fn _cm_push(ptr: i64, n: i64, tag: i64, side: i64, idx: i64) -> i64 {
     dst = _cm_item_ptr(g_cm_cnt)
     m = n
     if m > 500 { m = 500 }
-    for i in 0..m { arena.wr8(dst + i, arena.rd8(ptr + i)) }
-    arena.wr8(dst + m, 0)
+    for i in 0..m { mem.wr8(dst + i, mem.rd8(ptr + i)) }
+    mem.wr8(dst + m, 0)
     cmr.len[g_cm_cnt] = m
     cmr.tag[g_cm_cnt] = tag
     cmr.side[g_cm_cnt] = side
@@ -55,11 +56,11 @@ fn _cm_push(ptr: i64, n: i64, tag: i64, side: i64, idx: i64) -> i64 {
 @no_alloc
 fn _cm_push_prefix(ch: i64, name_ptr: i64, name_len: i64, tag: i64, side: i64, idx: i64) -> i64 {
     tp = _cm_tmp.ptr
-    arena.wr8(tp, ch)
-    arena.wr8(tp + 1, 32)
+    mem.wr8(tp, ch)
+    mem.wr8(tp + 1, 32)
     m = name_len
     if m > 480 { m = 480 }
-    for i in 0..m { arena.wr8(tp + 2 + i, arena.rd8(name_ptr + i)) }
+    for i in 0..m { mem.wr8(tp + 2 + i, mem.rd8(name_ptr + i)) }
     return _cm_push(tp, m + 2, tag, side, idx)
 }
 
@@ -71,7 +72,7 @@ fn _cm_find_name(p: i64, np: i64, nl: i64) -> i64 {
             ok = 1
             sp = vfs.v_name_ptr(p, i)
             for j in 0..nl {
-                if arena.rd8(np + j) != arena.rd8(sp + j) {
+                if mem.rd8(np + j) != mem.rd8(sp + j) {
                     ok = 0
                     break
                 }
@@ -86,7 +87,7 @@ fn _cm_find_name(p: i64, np: i64, nl: i64) -> i64 {
 fn _cm_isdotdot(p: i64, idx: i64) -> i64 {
     if vfs.v_eget(p, idx, 0) != 2 { return 0 }
     np = vfs.v_name_ptr(p, idx)
-    if arena.rd8(np) == 46 and arena.rd8(np + 1) == 46 { return 1 }
+    if mem.rd8(np) == 46 and mem.rd8(np + 1) == 46 { return 1 }
     return 0
 }
 
@@ -139,16 +140,16 @@ fn _cm_read(path: i64, dst: i64, cap: i64) -> i64 {
 @no_alloc
 fn _cm_linelen(ptr: i64, n: i64, off: i64) -> i64 {
     i = off
-    loop i < n and arena.rd8(ptr + i) != 10 { i += 1 }
+    loop i < n and mem.rd8(ptr + i) != 10 { i += 1 }
     ll = i - off
-    if ll > 0 and arena.rd8(ptr + off + ll - 1) == 13 { ll -= 1 }
+    if ll > 0 and mem.rd8(ptr + off + ll - 1) == 13 { ll -= 1 }
     return ll
 }
 
 @no_alloc
 fn _cm_next(ptr: i64, n: i64, off: i64) -> i64 {
     i = off
-    loop i < n and arena.rd8(ptr + i) != 10 { i += 1 }
+    loop i < n and mem.rd8(ptr + i) != 10 { i += 1 }
     if i < n { i += 1 }
     return i
 }
@@ -175,7 +176,7 @@ fn cm_files(path_a: i64, path_b: i64) -> i64 {
         if la == lb {
             same = 1
             for k in 0..la {
-                if arena.rd8(pa + oa + k) != arena.rd8(pb + ob + k) {
+                if mem.rd8(pa + oa + k) != mem.rd8(pb + ob + k) {
                     same = 0
                     break
                 }
@@ -185,18 +186,18 @@ fn cm_files(path_a: i64, path_b: i64) -> i64 {
             tp = _cm_tmp.ptr
             pre = fmt.finish_cstr(tp, 512, fmt.put_i64(tp, 512, 0, ln))
             tp2 = pre + 2
-            arena.wr8(tp + pre, 45)
-            arena.wr8(tp + pre + 1, 32)
+            mem.wr8(tp + pre, 45)
+            mem.wr8(tp + pre + 1, 32)
             m = la
             if m > 470 { m = 470 }
-            for k in 0..m { arena.wr8(tp + tp2 + k, arena.rd8(pa + oa + k)) }
+            for k in 0..m { mem.wr8(tp + tp2 + k, mem.rd8(pa + oa + k)) }
             _cm_push(tp, tp2 + m, 1, 0, ln)
             tp3 = pre + 2
-            arena.wr8(tp + pre, 43)
-            arena.wr8(tp + pre + 1, 32)
+            mem.wr8(tp + pre, 43)
+            mem.wr8(tp + pre + 1, 32)
             m2 = lb
             if m2 > 470 { m2 = 470 }
-            for k in 0..m2 { arena.wr8(tp + tp3 + k, arena.rd8(pb + ob + k)) }
+            for k in 0..m2 { mem.wr8(tp + tp3 + k, mem.rd8(pb + ob + k)) }
             _cm_push(tp, tp3 + m2, 2, 1, ln)
         }
         oa = _cm_next(pa, na, oa)

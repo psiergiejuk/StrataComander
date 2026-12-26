@@ -8,6 +8,7 @@
 //!   F1 59 .. F10 68, KP* 55, KP- 74, KP+ 78, Left 105, Right 106, Up 103, Down 108
 
 import std.arena
+import std.mem
 import std.fmt
 import std.sys
 import std.wayland
@@ -22,26 +23,26 @@ buf _keys_name[8]
 @no_alloc
 fn keys_set_mode_str(ptr: i64, len: i64) -> i64 {
     m = 0
-    if len == 2 and arena.rd8(ptr) == 109 and arena.rd8(ptr + 1) == 99 { m = 1 }
-    if len == 2 and arena.rd8(ptr) == 116 and arena.rd8(ptr + 1) == 99 { m = 2 }
+    if len == 2 and mem.rd8(ptr) == 109 and mem.rd8(ptr + 1) == 99 { m = 1 }
+    if len == 2 and mem.rd8(ptr) == 116 and mem.rd8(ptr + 1) == 99 { m = 2 }
     g_keys_mode = m
     kmp = _keys_name.ptr
     if m == 1 {
-        arena.wr8(kmp, 109)
-        arena.wr8(kmp + 1, 99)
-        arena.wr8(kmp + 2, 0)
+        mem.wr8(kmp, 109)
+        mem.wr8(kmp + 1, 99)
+        mem.wr8(kmp + 2, 0)
     } else if m == 2 {
-        arena.wr8(kmp, 116)
-        arena.wr8(kmp + 1, 99)
-        arena.wr8(kmp + 2, 0)
+        mem.wr8(kmp, 116)
+        mem.wr8(kmp + 1, 99)
+        mem.wr8(kmp + 2, 0)
     } else {
-        arena.wr8(kmp, 104)
-        arena.wr8(kmp + 1, 121)
-        arena.wr8(kmp + 2, 98)
-        arena.wr8(kmp + 3, 114)
-        arena.wr8(kmp + 4, 105)
-        arena.wr8(kmp + 5, 100)
-        arena.wr8(kmp + 6, 0)
+        mem.wr8(kmp, 104)
+        mem.wr8(kmp + 1, 121)
+        mem.wr8(kmp + 2, 98)
+        mem.wr8(kmp + 3, 114)
+        mem.wr8(kmp + 4, 105)
+        mem.wr8(kmp + 5, 100)
+        mem.wr8(kmp + 6, 0)
     }
     return g_keys_mode
 }

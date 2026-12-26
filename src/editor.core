@@ -3,6 +3,7 @@
 //! and live JSON validity checking.
 
 import std.arena
+import std.mem
 import std.file
 import std.sys
 import vfs
@@ -48,7 +49,7 @@ fn _ed_und_reset() -> i64 {
 @no_alloc
 fn _ed_und_copy(dst: i64, i: i64, src: i64, n: i64) -> i64 {
     for k in 0..n {
-        arena.wr8(dst + i * ED_UND_BYTES + k, arena.rd8(src + k))
+        mem.wr8(dst + i * ED_UND_BYTES + k, mem.rd8(src + k))
     }
     return n
 }
@@ -64,8 +65,8 @@ fn _ed_und_rec(at: i64, old: i64, on: i64, new: i64, nn: i64) -> i64 {
             ed_und.old_len[i - 1] = ed_und.old_len[i]
             ed_und.new_len[i - 1] = ed_und.new_len[i]
             for k in 0..ED_UND_BYTES {
-                arena.wr8(_ed_und_old.ptr + (i - 1) * ED_UND_BYTES + k, arena.rd8(_ed_und_old.ptr + i * ED_UND_BYTES + k))
-                arena.wr8(_ed_und_new.ptr + (i - 1) * ED_UND_BYTES + k, arena.rd8(_ed_und_new.ptr + i * ED_UND_BYTES + k))
+                mem.wr8(_ed_und_old.ptr + (i - 1) * ED_UND_BYTES + k, mem.rd8(_ed_und_old.ptr + i * ED_UND_BYTES + k))
+                mem.wr8(_ed_und_new.ptr + (i - 1) * ED_UND_BYTES + k, mem.rd8(_ed_und_new.ptr + i * ED_UND_BYTES + k))
             }
         }
         g_ed_und_cur = ED_UND_MAX - 1
@@ -109,7 +110,7 @@ fn _ed_check_json() -> i64 {
     esc = 0
     i = 0
     loop i < n {
-        c = arena.rd8(bp + i)
+        c = mem.rd8(bp + i)
         if in_str == 1 {
             if esc == 1 {
                 esc = 0
@@ -141,7 +142,7 @@ fn _ed_recalc_pos() {
     col = 1
     i = 0
     loop i < g_ed_cursor and i < g_ed_len {
-        if arena.rd8(bp + i) == 10 {
+        if mem.rd8(bp + i) == 10 {
             ln += 1
             col = 1
         } else {
@@ -169,7 +170,7 @@ fn ed_open_selected(pane: i64) -> i64 {
     bp = ed_ptr()
     nr = file.read_cstr(pp, bp, 65535)
     if nr < 0 { return -1 }
-    arena.wr8(bp + nr, 0)
+    mem.wr8(bp + nr, 0)
     g_ed_len = nr
     g_ed_path_len = pl
     g_ed_cursor = 0
@@ -209,12 +210,12 @@ fn ed_insert_ch(ch: i64) -> i64 {
     bp = ed_ptr()
     i = g_ed_len
     loop i > g_ed_cursor {
-        arena.wr8(bp + i, arena.rd8(bp + i - 1))
+        mem.wr8(bp + i, mem.rd8(bp + i - 1))
         i -= 1
     }
-    arena.wr8(_ed_1b.ptr, ch & 255)
+    mem.wr8(_ed_1b.ptr, ch & 255)
     _ed_und_rec(g_ed_cursor, _ed_1b.ptr, 0, _ed_1b.ptr, 1)
-    arena.wr8(bp + g_ed_cursor, ch & 255)
+    mem.wr8(bp + g_ed_cursor, ch & 255)
     g_ed_len += 1
     g_ed_cursor += 1
     g_ed_dirty = 1
@@ -230,11 +231,11 @@ fn ed_insert_ch(ch: i64) -> i64 {
 fn ed_backspace() -> i64 {
     if g_ed_cursor <= 0 { return 0 }
     bp = ed_ptr()
-    arena.wr8(_ed_1b.ptr, arena.rd8(bp + g_ed_cursor - 1))
+    mem.wr8(_ed_1b.ptr, mem.rd8(bp + g_ed_cursor - 1))
     _ed_und_rec(g_ed_cursor - 1, _ed_1b.ptr, 1, _ed_1b.ptr, 0)
     i = g_ed_cursor - 1
     loop i + 1 < g_ed_len {
-        arena.wr8(bp + i, arena.rd8(bp + i + 1))
+        mem.wr8(bp + i, mem.rd8(bp + i + 1))
         i += 1
     }
     g_ed_len -= 1
@@ -263,11 +264,11 @@ fn ed_move_up() -> i64 {
     bp = ed_ptr()
     pos = g_ed_cursor
     ls = pos
-    loop ls > 0 and arena.rd8(bp + ls - 1) != 10 { ls -= 1 }
+    loop ls > 0 and mem.rd8(bp + ls - 1) != 10 { ls -= 1 }
     if ls == 0 { return 0 }
     col = pos - ls
     ps = ls - 1
-    loop ps > 0 and arena.rd8(bp + ps - 1) != 10 { ps -= 1 }
+    loop ps > 0 and mem.rd8(bp + ps - 1) != 10 { ps -= 1 }
     plen = (ls - 1) - ps
     if col > plen { col = plen }
     g_ed_cursor = ps + col
@@ -281,14 +282,14 @@ fn ed_move_down() -> i64 {
     bp = ed_ptr()
     pos = g_ed_cursor
     ls = pos
-    loop ls > 0 and arena.rd8(bp + ls - 1) != 10 { ls -= 1 }
+    loop ls > 0 and mem.rd8(bp + ls - 1) != 10 { ls -= 1 }
     col = pos - ls
     le = pos
-    loop le < g_ed_len and arena.rd8(bp + le) != 10 { le += 1 }
+    loop le < g_ed_len and mem.rd8(bp + le) != 10 { le += 1 }
     if le >= g_ed_len { return 0 }
     ns = le + 1
     ne = ns
-    loop ne < g_ed_len and arena.rd8(bp + ne) != 10 { ne += 1 }
+    loop ne < g_ed_len and mem.rd8(bp + ne) != 10 { ne += 1 }
     nlen = ne - ns
     if col > nlen { col = nlen }
     g_ed_cursor = ns + col
@@ -335,7 +336,7 @@ fn _ed_kw_seed() -> i64 {
     bp = _ed_kw.ptr
     i = 0
     loop i < words.len {
-        arena.wr8(bp + i, words[i])
+        mem.wr8(bp + i, words[i])
         i += 1
     }
     g_ed_kw_len = words.len
@@ -350,7 +351,7 @@ fn _ed_comp_dup(sp: i64, sl: i64) -> i64 {
             same = 1
             k = 0
             loop k < sl {
-                if arena.rd8(_ed_comp.ptr + ed_comp.off[i] + k) != arena.rd8(sp + k) {
+                if mem.rd8(_ed_comp.ptr + ed_comp.off[i] + k) != mem.rd8(sp + k) {
                     same = 0
                     break
                 }
@@ -372,8 +373,8 @@ fn _ed_comp_pref_ok(sp: i64, sl: i64) -> i64 {
     base = g_ed_cursor - g_ed_comp_plen
     i = 0
     loop i < g_ed_comp_plen {
-        a = arena.rd8(bp + base + i)
-        b = arena.rd8(sp + i)
+        a = mem.rd8(bp + base + i)
+        b = mem.rd8(sp + i)
         if a >= 65 and a <= 90 { a += 32 }
         if b >= 65 and b <= 90 { b += 32 }
         if a != b { return 0 }
@@ -391,7 +392,7 @@ fn _ed_comp_try(sp: i64, sl: i64) -> i64 {
     if off + sl >= 4000 { return 0 }
     i = 0
     loop i < sl {
-        arena.wr8(_ed_comp.ptr + off + i, arena.rd8(sp + i))
+        mem.wr8(_ed_comp.ptr + off + i, mem.rd8(sp + i))
         i += 1
     }
     ed_comp.off[g_ed_comp_cnt] = off
@@ -410,27 +411,27 @@ fn ed_comp_open() -> i64 {
     _ed_kw_seed()
     bp = ed_ptr()
     pl = 0
-    loop g_ed_cursor - pl > 0 and _ed_id(arena.rd8(bp + g_ed_cursor - pl - 1)) == 1 { pl += 1 }
+    loop g_ed_cursor - pl > 0 and _ed_id(mem.rd8(bp + g_ed_cursor - pl - 1)) == 1 { pl += 1 }
     g_ed_comp_plen = pl
     if pl < 2 { return 0 }
     # 1) słowa kluczowe / moduły STRATA
     kb = _ed_kw.ptr
     i = 0
     loop i < g_ed_kw_len {
-        if arena.rd8(kb + i) == 32 {
+        if mem.rd8(kb + i) == 32 {
             i += 1
         } else {
             ws = i
-            loop i < g_ed_kw_len and arena.rd8(kb + i) != 32 { i += 1 }
+            loop i < g_ed_kw_len and mem.rd8(kb + i) != 32 { i += 1 }
             _ed_comp_try(kb + ws, i - ws)
         }
     }
     # 2) identyfikatory z bieżącego pliku (word completion)
     i = 0
     loop i < g_ed_len {
-        if _ed_id(arena.rd8(bp + i)) == 1 {
+        if _ed_id(mem.rd8(bp + i)) == 1 {
             ws = i
-            loop i < g_ed_len and _ed_id(arena.rd8(bp + i)) == 1 { i += 1 }
+            loop i < g_ed_len and _ed_id(mem.rd8(bp + i)) == 1 { i += 1 }
             _ed_comp_try(bp + ws, i - ws)
         } else {
             i += 1
@@ -465,19 +466,19 @@ fn _ed_apply(at: i64, dl: i64, sp: i64, sl: i64) -> i64 {
     if sl < dl {
         i = 0
         loop i < tail {
-            arena.wr8(bp + at + sl + i, arena.rd8(bp + at + dl + i))
+            mem.wr8(bp + at + sl + i, mem.rd8(bp + at + dl + i))
             i += 1
         }
     } else {
         i = tail - 1
         loop i >= 0 {
-            arena.wr8(bp + at + sl + i, arena.rd8(bp + at + dl + i))
+            mem.wr8(bp + at + sl + i, mem.rd8(bp + at + dl + i))
             i -= 1
         }
     }
     i = 0
     loop i < sl {
-        arena.wr8(bp + at + i, arena.rd8(sp + i))
+        mem.wr8(bp + at + i, mem.rd8(sp + i))
         i += 1
     }
     g_ed_len = g_ed_len - dl + sl
@@ -510,11 +511,11 @@ fn ed_comp_pick(i: i64) -> i64 {
 fn ed_newline() -> i64 {
     bp = ed_ptr()
     ls = g_ed_cursor
-    loop ls > 0 and arena.rd8(bp + ls - 1) != 10 { ls -= 1 }
+    loop ls > 0 and mem.rd8(bp + ls - 1) != 10 { ls -= 1 }
     ind = 0
-    loop ls + ind < g_ed_cursor and arena.rd8(bp + ls + ind) == 32 { ind += 1 }
+    loop ls + ind < g_ed_cursor and mem.rd8(bp + ls + ind) == 32 { ind += 1 }
     last = 0
-    if g_ed_cursor > 0 { last = arena.rd8(bp + g_ed_cursor - 1) }
+    if g_ed_cursor > 0 { last = mem.rd8(bp + g_ed_cursor - 1) }
     g_ed_comp_on = 0
     ed_insert_ch(10)
     k = 0
@@ -536,7 +537,7 @@ fn ed_newline() -> i64 {
 fn ed_tab() -> i64 {
     bp = ed_ptr()
     pl = 0
-    loop g_ed_cursor - pl > 0 and _ed_id(arena.rd8(bp + g_ed_cursor - pl - 1)) == 1 { pl += 1 }
+    loop g_ed_cursor - pl > 0 and _ed_id(mem.rd8(bp + g_ed_cursor - pl - 1)) == 1 { pl += 1 }
     if pl >= 2 {
         if g_ed_comp_on == 1 {
             ed_comp_sel_move(1)
@@ -555,7 +556,7 @@ fn ed_tab() -> i64 {
 @no_alloc
 fn ed_home() -> i64 {
     bp = ed_ptr()
-    loop g_ed_cursor > 0 and arena.rd8(bp + g_ed_cursor - 1) != 10 { g_ed_cursor -= 1 }
+    loop g_ed_cursor > 0 and mem.rd8(bp + g_ed_cursor - 1) != 10 { g_ed_cursor -= 1 }
     _ed_recalc_pos()
     g_ed_comp_on = 0
     return 0
@@ -564,7 +565,7 @@ fn ed_home() -> i64 {
 @no_alloc
 fn ed_end() -> i64 {
     bp = ed_ptr()
-    loop g_ed_cursor < g_ed_len and arena.rd8(bp + g_ed_cursor) != 10 { g_ed_cursor += 1 }
+    loop g_ed_cursor < g_ed_len and mem.rd8(bp + g_ed_cursor) != 10 { g_ed_cursor += 1 }
     _ed_recalc_pos()
     g_ed_comp_on = 0
     return 0
@@ -574,11 +575,11 @@ fn ed_end() -> i64 {
 fn ed_delete() -> i64 {
     if g_ed_cursor >= g_ed_len { return 0 }
     bp = ed_ptr()
-    arena.wr8(_ed_1b.ptr, arena.rd8(bp + g_ed_cursor))
+    mem.wr8(_ed_1b.ptr, mem.rd8(bp + g_ed_cursor))
     _ed_und_rec(g_ed_cursor, _ed_1b.ptr, 1, _ed_1b.ptr, 0)
     i = g_ed_cursor
     loop i + 1 < g_ed_len {
-        arena.wr8(bp + i, arena.rd8(bp + i + 1))
+        mem.wr8(bp + i, mem.rd8(bp + i + 1))
         i += 1
     }
     g_ed_len -= 1
@@ -597,11 +598,11 @@ fn ed_set_cursor(ln: i64, col: i64) -> i64 {
     i = 0
     cur = 1
     loop i < g_ed_len and cur < ln {
-        if arena.rd8(bp + i) == 10 { cur += 1 }
+        if mem.rd8(bp + i) == 10 { cur += 1 }
         i += 1
     }
     e = i
-    loop e < g_ed_len and arena.rd8(bp + e) != 10 { e += 1 }
+    loop e < g_ed_len and mem.rd8(bp + e) != 10 { e += 1 }
     pos = i + col - 1
     if pos > e { pos = e }
     g_ed_cursor = pos

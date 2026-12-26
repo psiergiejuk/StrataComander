@@ -7,6 +7,7 @@
 //!   scp://[user@]host[:port][/path]          (default: current ssh user, port 22, path .)
 
 import std.arena
+import std.mem
 import std.fmt
 import std.net
 import std.sys
@@ -62,8 +63,8 @@ fn _rm_copy(dst: i64, cap: i64, src: i64, n: i64) -> i64 {
     m = n
     if m < 0 { m = 0 }
     if m > cap - 1 { m = cap - 1 }
-    for i in 0..m { arena.wr8(dst + i, arena.rd8(src + i)) }
-    arena.wr8(dst + m, 0)
+    for i in 0..m { mem.wr8(dst + i, mem.rd8(src + i)) }
+    mem.wr8(dst + m, 0)
     return m
 }
 
@@ -72,11 +73,11 @@ fn _rm_put_lit(dst: i64, cap: i64, pos: i64, s: []u8) -> i64 {
     p = pos
     for i in 0..s.len {
         if p < cap - 1 {
-            arena.wr8(dst + p, s[i])
+            mem.wr8(dst + p, s[i])
             p += 1
         }
     }
-    arena.wr8(dst + p, 0)
+    mem.wr8(dst + p, 0)
     return p
 }
 
@@ -85,29 +86,29 @@ fn _rm_put_mem(dst: i64, cap: i64, pos: i64, src: i64, n: i64) -> i64 {
     p = pos
     for i in 0..n {
         if p < cap - 1 {
-            arena.wr8(dst + p, arena.rd8(src + i))
+            mem.wr8(dst + p, mem.rd8(src + i))
             p += 1
         }
     }
-    arena.wr8(dst + p, 0)
+    mem.wr8(dst + p, 0)
     return p
 }
 
 @no_alloc
 fn _rm_put_quoted(dst: i64, cap: i64, pos: i64, src: i64, n: i64) -> i64 {
     p = pos
-    if p < cap - 1 { arena.wr8(dst + p, 39) p += 1 }
+    if p < cap - 1 { mem.wr8(dst + p, 39) p += 1 }
     for i in 0..n {
-        c = arena.rd8(src + i)
+        c = mem.rd8(src + i)
         if c == 39 {
             p = _rm_put_lit(dst, cap, p, "'\\''")
         } else if p < cap - 1 {
-            arena.wr8(dst + p, c)
+            mem.wr8(dst + p, c)
             p += 1
         }
     }
-    if p < cap - 1 { arena.wr8(dst + p, 39) p += 1 }
-    arena.wr8(dst + p, 0)
+    if p < cap - 1 { mem.wr8(dst + p, 39) p += 1 }
+    mem.wr8(dst + p, 0)
     return p
 }
 
@@ -115,7 +116,7 @@ fn _rm_put_quoted(dst: i64, cap: i64, pos: i64, src: i64, n: i64) -> i64 {
 fn _rm_starts_ci(ptr: i64, n: i64, lit: []u8) -> i64 {
     if n < lit.len { return 0 }
     for i in 0..lit.len {
-        c = arena.rd8(ptr + i)
+        c = mem.rd8(ptr + i)
         if c >= 65 and c <= 90 { c += 32 }
         if c != lit[i] { return 0 }
     }
@@ -142,14 +143,14 @@ fn _rm_refresh_url() -> i64 {
         pos = fmt.put_i64(u, 1024, pos, g_rm_port)
     }
     if g_rm_dir_len > 0 {
-        if arena.rd8(_rm_dir.ptr) != 47 {
+        if mem.rd8(_rm_dir.ptr) != 47 {
             pos = _rm_put_lit(u, 1024, pos, "/")
         }
         pos = _rm_put_mem(u, 1024, pos, _rm_dir.ptr, g_rm_dir_len)
     } else {
         pos = _rm_put_lit(u, 1024, pos, "/")
     }
-    arena.wr8(u + pos, 0)
+    mem.wr8(u + pos, 0)
     g_rm_url_len = pos
     return pos
 }
@@ -179,25 +180,25 @@ fn rem_parse_url(ptr: i64, n: i64) -> i64 {
     g_rm_user_len = 0
     g_rm_pass_len = 0
     g_rm_dir_len = 0
-    arena.wr8(_rm_host.ptr, 0)
-    arena.wr8(_rm_user.ptr, 0)
-    arena.wr8(_rm_pass.ptr, 0)
-    arena.wr8(_rm_dir.ptr, 0)
+    mem.wr8(_rm_host.ptr, 0)
+    mem.wr8(_rm_user.ptr, 0)
+    mem.wr8(_rm_pass.ptr, 0)
+    mem.wr8(_rm_dir.ptr, 0)
 
     # Split authority vs path at first '/'
     slash = off
-    loop slash < n and arena.rd8(ptr + slash) != 47 { slash += 1 }
+    loop slash < n and mem.rd8(ptr + slash) != 47 { slash += 1 }
     # Split optional user[:pass]@ inside authority
     at = -1
     for i in off..slash {
-        if arena.rd8(ptr + i) == 64 { at = i }
+        if mem.rd8(ptr + i) == 64 { at = i }
     }
     hstart = off
     if at >= 0 {
         # user[:pass]
         colon = -1
         for i in off..at {
-            if arena.rd8(ptr + i) == 58 and colon < 0 { colon = i }
+            if mem.rd8(ptr + i) == 58 and colon < 0 { colon = i }
         }
         if colon >= 0 {
             g_rm_user_len = _rm_copy(_rm_user.ptr, 128, ptr + off, colon - off)
@@ -210,13 +211,13 @@ fn rem_parse_url(ptr: i64, n: i64) -> i64 {
     # Host[:port]
     hcolon = -1
     for i in hstart..slash {
-        if arena.rd8(ptr + i) == 58 { hcolon = i }
+        if mem.rd8(ptr + i) == 58 { hcolon = i }
     }
     if hcolon >= 0 {
         g_rm_host_len = _rm_copy(_rm_host.ptr, 256, ptr + hstart, hcolon - hstart)
         pv = 0
         for i in hcolon + 1..slash {
-            c = arena.rd8(ptr + i)
+            c = mem.rd8(ptr + i)
             if c >= 48 and c <= 57 { pv = pv * 10 + (c - 48) }
         }
         if pv > 0 and pv <= 65535 { g_rm_port = pv }
@@ -230,9 +231,9 @@ fn rem_parse_url(ptr: i64, n: i64) -> i64 {
     if slash < n {
         g_rm_dir_len = _rm_copy(_rm_dir.ptr, 512, ptr + slash, n - slash)
         # strip trailing '/' unless root "/"
-        loop g_rm_dir_len > 1 and arena.rd8(_rm_dir.ptr + g_rm_dir_len - 1) == 47 {
+        loop g_rm_dir_len > 1 and mem.rd8(_rm_dir.ptr + g_rm_dir_len - 1) == 47 {
             g_rm_dir_len -= 1
-            arena.wr8(_rm_dir.ptr + g_rm_dir_len, 0)
+            mem.wr8(_rm_dir.ptr + g_rm_dir_len, 0)
         }
     } else {
         if proto == REM_FTP {
@@ -252,8 +253,8 @@ fn rem_parse_url(ptr: i64, n: i64) -> i64 {
 @no_alloc
 fn _rm_add_entry(np: i64, nl: i64, sz: i64, isdir: i64) -> i64 {
     if g_rm_cnt >= REM_MAX_ENTS or nl <= 0 { return 0 }
-    if nl == 1 and arena.rd8(np) == 46 { return 0 }
-    if nl == 2 and arena.rd8(np) == 46 and arena.rd8(np + 1) == 46 { return 0 }
+    if nl == 1 and mem.rd8(np) == 46 { return 0 }
+    if nl == 2 and mem.rd8(np) == 46 and mem.rd8(np + 1) == 46 { return 0 }
     if g_rm_noff + nl + 1 > 32768 { return 0 }
     idx = g_rm_cnt
     rme.noff[idx] = g_rm_noff
@@ -274,12 +275,12 @@ fn rem_parse_ls(ptr: i64, n: i64) -> i64 {
     pos = 0
     loop pos < n {
         ls = pos
-        loop pos < n and arena.rd8(ptr + pos) != 10 { pos += 1 }
+        loop pos < n and mem.rd8(ptr + pos) != 10 { pos += 1 }
         le = pos
         if pos < n { pos += 1 }
-        if le > ls and arena.rd8(ptr + le - 1) == 13 { le -= 1 }
+        if le > ls and mem.rd8(ptr + le - 1) == 13 { le -= 1 }
         if le - ls < 12 { continue }
-        c0 = arena.rd8(ptr + ls)
+        c0 = mem.rd8(ptr + ls)
         # Skip "total ..." or non-permission lines
         if c0 != 45 and c0 != 100 and c0 != 108 { continue }
         isdir = 0
@@ -289,28 +290,28 @@ fn rem_parse_ls(ptr: i64, n: i64) -> i64 {
         tok_i = 0
         sz = 0
         loop tok_i < 8 and p < le {
-            loop p < le and (arena.rd8(ptr + p) == 32 or arena.rd8(ptr + p) == 9) { p += 1 }
+            loop p < le and (mem.rd8(ptr + p) == 32 or mem.rd8(ptr + p) == 9) { p += 1 }
             ts = p
-            loop p < le and arena.rd8(ptr + p) != 32 and arena.rd8(ptr + p) != 9 { p += 1 }
+            loop p < le and mem.rd8(ptr + p) != 32 and mem.rd8(ptr + p) != 9 { p += 1 }
             if tok_i == 4 {
                 # 5th token (index 4) is size in bytes
                 v = 0
                 for k in ts..p {
-                    ch = arena.rd8(ptr + k)
+                    ch = mem.rd8(ptr + k)
                     if ch >= 48 and ch <= 57 { v = v * 10 + (ch - 48) }
                 }
                 sz = v
             }
             tok_i += 1
         }
-        loop p < le and (arena.rd8(ptr + p) == 32 or arena.rd8(ptr + p) == 9) { p += 1 }
+        loop p < le and (mem.rd8(ptr + p) == 32 or mem.rd8(ptr + p) == 9) { p += 1 }
         if p >= le { continue }
         # For symlinks (`l...`), strip " -> target" from display name
         ne = le
         if c0 == 108 {
             k = p
             loop k + 3 < le {
-                if arena.rd8(ptr + k) == 32 and arena.rd8(ptr + k + 1) == 45 and arena.rd8(ptr + k + 2) == 62 and arena.rd8(ptr + k + 3) == 32 {
+                if mem.rd8(ptr + k) == 32 and mem.rd8(ptr + k + 1) == 45 and mem.rd8(ptr + k + 2) == 62 and mem.rd8(ptr + k + 3) == 32 {
                     ne = k
                     break
                 }
@@ -331,7 +332,7 @@ fn rem_parse_ls(ptr: i64, n: i64) -> i64 {
 fn rem_parse_pasv(ptr: i64, n: i64) -> i64 {
     lp = -1
     for i in 0..n {
-        if arena.rd8(ptr + i) == 40 { lp = i break }
+        if mem.rd8(ptr + i) == 40 { lp = i break }
     }
     if lp < 0 { return 0 }
     var nums: [6]i64
@@ -340,7 +341,7 @@ fn rem_parse_pasv(ptr: i64, n: i64) -> i64 {
     has = 0
     p = lp + 1
     loop p < n and ni < 6 {
-        c = arena.rd8(ptr + p)
+        c = mem.rd8(ptr + p)
         if c >= 48 and c <= 57 {
             cur = cur * 10 + (c - 48)
             has = 1
@@ -373,15 +374,15 @@ fn _ftp_read_reply(fd: i64) -> i64 {
         nr = net.read_timeout(fd, bufp + tot, 4000 - tot, 5000)
         if nr <= 0 { break }
         tot += nr
-        arena.wr8(bufp + tot, 0)
+        mem.wr8(bufp + tot, 0)
         # Check if last complete line has "XYZ " (3 digits + space)
-        if tot >= 5 and arena.rd8(bufp + tot - 1) == 10 {
+        if tot >= 5 and mem.rd8(bufp + tot - 1) == 10 {
             ls = tot - 2
-            loop ls > 0 and arena.rd8(bufp + ls - 1) != 10 { ls -= 1 }
-            if ls + 4 <= tot and arena.rd8(bufp + ls + 3) == 32 {
-                d0 = arena.rd8(bufp + ls) - 48
-                d1 = arena.rd8(bufp + ls + 1) - 48
-                d2 = arena.rd8(bufp + ls + 2) - 48
+            loop ls > 0 and mem.rd8(bufp + ls - 1) != 10 { ls -= 1 }
+            if ls + 4 <= tot and mem.rd8(bufp + ls + 3) == 32 {
+                d0 = mem.rd8(bufp + ls) - 48
+                d1 = mem.rd8(bufp + ls + 1) - 48
+                d2 = mem.rd8(bufp + ls + 2) - 48
                 if d0 >= 0 and d0 <= 9 and d1 >= 0 and d1 <= 9 and d2 >= 0 and d2 <= 9 {
                     return d0 * 100 + d1 * 10 + d2
                 }
@@ -389,9 +390,9 @@ fn _ftp_read_reply(fd: i64) -> i64 {
         }
     }
     if tot >= 3 {
-        d0 = arena.rd8(bufp) - 48
-        d1 = arena.rd8(bufp + 1) - 48
-        d2 = arena.rd8(bufp + 2) - 48
+        d0 = mem.rd8(bufp) - 48
+        d1 = mem.rd8(bufp + 1) - 48
+        d2 = mem.rd8(bufp + 2) - 48
         if d0 >= 0 and d0 <= 9 and d1 >= 0 and d1 <= 9 and d2 >= 0 and d2 <= 9 {
             return d0 * 100 + d1 * 10 + d2
         }
@@ -417,7 +418,7 @@ fn _ftp_open_pasv(fd: i64) -> i64 {
     rc = _ftp_cmd(fd, "PASV", 0, 0)
     if rc != 227 { return -1 }
     rlen = 0
-    loop rlen < 4000 and arena.rd8(_rm_rx.ptr + rlen) != 0 { rlen += 1 }
+    loop rlen < 4000 and mem.rd8(_rm_rx.ptr + rlen) != 0 { rlen += 1 }
     if rem_parse_pasv(_rm_rx.ptr, rlen) == 0 { return -1 }
     return net.tcp_connect_timeout(g_rm_pasv_ip, g_rm_pasv_port, 5000)
 }
@@ -492,7 +493,7 @@ fn _ftp_list() -> i64 {
     }
     net.close(dfd)
     _ftp_read_reply(g_rm_fd)
-    arena.wr8(_rm_rx.ptr + tot, 0)
+    mem.wr8(_rm_rx.ptr + tot, 0)
     return rem_parse_ls(_rm_rx.ptr, tot)
 }
 
@@ -514,7 +515,7 @@ fn _scp_put_target(dst: i64, cap: i64, pos: i64) -> i64 {
 @no_alloc
 fn _scp_remote_join(name_ptr: i64, name_len: i64, dst: i64, cap: i64) -> i64 {
     pos = _rm_copy(dst, cap, _rm_dir.ptr, g_rm_dir_len)
-    if pos > 0 and arena.rd8(dst + pos - 1) != 47 {
+    if pos > 0 and mem.rd8(dst + pos - 1) != 47 {
         pos = _rm_put_lit(dst, cap, pos, "/")
     }
     pos = _rm_put_mem(dst, cap, pos, name_ptr, name_len)
@@ -593,10 +594,10 @@ fn rem_connect(url_ptr: i64, url_len: i64) -> i64 {
 @no_alloc
 fn rem_descend(name_ptr: i64, name_len: i64) -> i64 {
     if g_rm_proto == REM_NONE or name_len <= 0 { return -1 }
-    if g_rm_dir_len == 1 and arena.rd8(_rm_dir.ptr) == 46 {
+    if g_rm_dir_len == 1 and mem.rd8(_rm_dir.ptr) == 46 {
         g_rm_dir_len = _rm_copy(_rm_dir.ptr, 512, name_ptr, name_len)
     } else {
-        if g_rm_dir_len > 0 and arena.rd8(_rm_dir.ptr + g_rm_dir_len - 1) != 47 {
+        if g_rm_dir_len > 0 and mem.rd8(_rm_dir.ptr + g_rm_dir_len - 1) != 47 {
             g_rm_dir_len = _rm_put_lit(_rm_dir.ptr, 512, g_rm_dir_len, "/")
         }
         g_rm_dir_len = _rm_put_mem(_rm_dir.ptr, 512, g_rm_dir_len, name_ptr, name_len)
@@ -612,17 +613,17 @@ fn rem_parent() -> i64 {
     if g_rm_dir_len <= 1 { return -1 }
     # Strip trailing component
     i = g_rm_dir_len - 1
-    loop i > 0 and arena.rd8(_rm_dir.ptr + i) != 47 { i -= 1 }
+    loop i > 0 and mem.rd8(_rm_dir.ptr + i) != 47 { i -= 1 }
     if i == 0 {
-        if arena.rd8(_rm_dir.ptr) == 47 {
+        if mem.rd8(_rm_dir.ptr) == 47 {
             g_rm_dir_len = 1
-            arena.wr8(_rm_dir.ptr + 1, 0)
+            mem.wr8(_rm_dir.ptr + 1, 0)
         } else {
             g_rm_dir_len = _rm_put_lit(_rm_dir.ptr, 512, 0, ".")
         }
     } else {
         g_rm_dir_len = i
-        arena.wr8(_rm_dir.ptr + i, 0)
+        mem.wr8(_rm_dir.ptr + i, 0)
     }
     _rm_refresh_url()
     return rem_list()
@@ -636,7 +637,7 @@ fn rem_download(name_ptr: i64, name_len: i64, is_dir: i64, local_dir_ptr: i64, l
         # Build local destination path
         lp = _rm_tmp.ptr
         pos = _rm_copy(lp, 1024, local_dir_ptr, local_dir_len)
-        if pos > 0 and arena.rd8(lp + pos - 1) != 47 { pos = _rm_put_lit(lp, 1024, pos, "/") }
+        if pos > 0 and mem.rd8(lp + pos - 1) != 47 { pos = _rm_put_lit(lp, 1024, pos, "/") }
         pos = _rm_put_mem(lp, 1024, pos, name_ptr, name_len)
         dfd = _ftp_open_pasv(g_rm_fd)
         if dfd < 0 { return -3 }
@@ -687,7 +688,7 @@ fn rem_upload(local_path_ptr: i64, local_path_len: i64, is_dir: i64) -> i64 {
     # Basename for FTP STOR
     bs = 0
     for i in 0..local_path_len {
-        if arena.rd8(local_path_ptr + i) == 47 { bs = i + 1 }
+        if mem.rd8(local_path_ptr + i) == 47 { bs = i + 1 }
     }
     bptr = local_path_ptr + bs
     blen = local_path_len - bs

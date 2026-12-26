@@ -11,6 +11,7 @@
 //! so `ops`, `act`, `ui_shell` and `main` can all depend on it without a cycle.
 
 import std.arena
+import std.mem
 import std.sys
 import std.time
 
@@ -73,23 +74,25 @@ fn _slot_off(i: i64) -> i64 = i * LOG_SLOT
 
 @no_alloc
 fn _set_level_byte(i: i64, l: i64) {
-    arena.wr8(_log_base() + _slot_off(i) + 0, l)
+    mem.wr8(_log_base() + _slot_off(i) + 0, l)
 }
 
+# Znacznik czasu jednym 8-bajtowym store'em. Do v0.9.23 szło to przez `wr8` osiem razy
+# (read-modify-write ósemki na każdy bajt), czyli 8x więcej pracy na każdy rekord logu.
 @no_alloc
 fn _set_ts(i: i64, ts: i64) {
-    arena.wr8(_log_base() + _slot_off(i) + 8, ts)
+    mem.wr64_le(_log_base() + _slot_off(i) + 8, 8, ts)
 }
 
 @no_alloc
 fn _set_len(i: i64, n: i64) {
-    arena.wr8(_log_base() + _slot_off(i) + 16, n)
+    mem.wr8(_log_base() + _slot_off(i) + 16, n)
 }
 
 @no_alloc
 fn _set_bytes_ptr(i: i64, src: i64, n: i64) {
     bp = _log_base() + _slot_off(i) + 24
-    for k in 0..n { arena.wr8(bp + k, arena.rd8(src + k)) }
+    for k in 0..n { mem.wr8(bp + k, mem.rd8(src + k)) }
 }
 
 @no_alloc
@@ -123,7 +126,7 @@ fn log_put_ptr(l: i64, ptr: i64, len: i64) -> i64 {
     if n < 0 { n = 0 }
     k = 0
     loop k < n {
-        if arena.rd8(ptr + k) == 10 { n = k }
+        if mem.rd8(ptr + k) == 10 { n = k }
         else { k += 1 }
     }
     if n > LOG_MSG_MAX { n = LOG_MSG_MAX }
@@ -192,19 +195,19 @@ fn _phys(idx: i64) -> i64 {
 @no_alloc
 fn log_rec_level(idx: i64) -> i64 {
     if idx < 0 or idx >= g_log_cnt { return -1 }
-    return arena.rd8(_log_base() + _slot_off(_phys(idx)) + 0)
+    return mem.rd8(_log_base() + _slot_off(_phys(idx)) + 0)
 }
 
 @no_alloc
 fn log_rec_ts(idx: i64) -> i64 {
     if idx < 0 or idx >= g_log_cnt { return -1 }
-    return arena.rd8(_log_base() + _slot_off(_phys(idx)) + 8)
+    return mem.rd8(_log_base() + _slot_off(_phys(idx)) + 8)
 }
 
 @no_alloc
 fn log_rec_len(idx: i64) -> i64 {
     if idx < 0 or idx >= g_log_cnt { return 0 }
-    return arena.rd8(_log_base() + _slot_off(_phys(idx)) + 16)
+    return mem.rd8(_log_base() + _slot_off(_phys(idx)) + 16)
 }
 
 @no_alloc
@@ -218,7 +221,7 @@ fn log_rec_ptr(idx: i64) -> i64 {
 fn log_visible() -> i64 {
     n = 0
     for i in 0..g_log_cnt {
-        if arena.rd8(_log_base() + _slot_off(_phys(i)) + 0) >= g_log_view { n += 1 }
+        if mem.rd8(_log_base() + _slot_off(_phys(i)) + 0) >= g_log_view { n += 1 }
     }
     return n
 }

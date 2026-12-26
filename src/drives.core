@@ -4,6 +4,7 @@
 //! Pure STRATA, zero-libc, zero-heap.
 
 import std.arena
+import std.mem
 import std.sys
 
 const DR_MAX = 64
@@ -38,7 +39,7 @@ var g_dr_cnt, g_dr_poff, g_dr_doff, g_dr_foff: i64
 fn _dr_eq_lit(ptr: i64, n: i64, lit: []u8) -> i64 {
     if n != lit.len { return 0 }
     for i in 0..n {
-        if arena.rd8(ptr + i) != lit[i] { return 0 }
+        if mem.rd8(ptr + i) != lit[i] { return 0 }
     }
     return 1
 }
@@ -47,7 +48,7 @@ fn _dr_eq_lit(ptr: i64, n: i64, lit: []u8) -> i64 {
 fn _dr_starts_lit(ptr: i64, n: i64, lit: []u8) -> i64 {
     if n < lit.len { return 0 }
     for i in 0..lit.len {
-        if arena.rd8(ptr + i) != lit[i] { return 0 }
+        if mem.rd8(ptr + i) != lit[i] { return 0 }
     }
     return 1
 }
@@ -85,37 +86,37 @@ fn _dr_unescape(src: i64, n: i64, dst: i64, cap: i64) -> i64 {
     i = 0
     out = 0
     loop i < n and out < cap - 1 {
-        c = arena.rd8(src + i)
+        c = mem.rd8(src + i)
         if c == 92 and i + 3 < n {
-            d1 = arena.rd8(src + i + 1) - 48
-            d2 = arena.rd8(src + i + 2) - 48
-            d3 = arena.rd8(src + i + 3) - 48
+            d1 = mem.rd8(src + i + 1) - 48
+            d2 = mem.rd8(src + i + 2) - 48
+            d3 = mem.rd8(src + i + 3) - 48
             if d1 >= 0 and d1 <= 7 and d2 >= 0 and d2 <= 7 and d3 >= 0 and d3 <= 7 {
-                arena.wr8(dst + out, d1 * 64 + d2 * 8 + d3)
+                mem.wr8(dst + out, d1 * 64 + d2 * 8 + d3)
                 out += 1
                 i += 4
                 continue
             }
         }
-        arena.wr8(dst + out, c)
+        mem.wr8(dst + out, c)
         out += 1
         i += 1
     }
-    arena.wr8(dst + out, 0)
+    mem.wr8(dst + out, 0)
     return out
 }
 
 @no_alloc
 fn _dr_mem_eq(a: i64, b: i64, n: i64) -> i64 {
     for k in 0..n {
-        if arena.rd8(a + k) != arena.rd8(b + k) { return 0 }
+        if mem.rd8(a + k) != mem.rd8(b + k) { return 0 }
     }
     return 1
 }
 
 @no_alloc
 fn _dr_mem_copy(dst: i64, src: i64, n: i64) {
-    for k in 0..n { arena.wr8(dst + k, arena.rd8(src + k)) }
+    for k in 0..n { mem.wr8(dst + k, mem.rd8(src + k)) }
 }
 
 @no_alloc
@@ -139,19 +140,19 @@ fn _dr_add(pp: i64, pl: i64, dp: i64, dl: i64, fp: i64, fl: i64) -> i64 {
     dr_ents.path_off[idx] = g_dr_poff
     dr_ents.path_len[idx] = pl
     _dr_mem_copy(_dr_paths.ptr + g_dr_poff, pp, pl)
-    arena.wr8(_dr_paths.ptr + g_dr_poff + pl, 0)
+    mem.wr8(_dr_paths.ptr + g_dr_poff + pl, 0)
     g_dr_poff += pl + 1
 
     dr_ents.dev_off[idx] = g_dr_doff
     dr_ents.dev_len[idx] = dl
     if dl > 0 { _dr_mem_copy(_dr_devs.ptr + g_dr_doff, dp, dl) }
-    arena.wr8(_dr_devs.ptr + g_dr_doff + dl, 0)
+    mem.wr8(_dr_devs.ptr + g_dr_doff + dl, 0)
     g_dr_doff += dl + 1
 
     dr_ents.fs_off[idx] = g_dr_foff
     dr_ents.fs_len[idx] = fl
     if fl > 0 { _dr_mem_copy(_dr_fss.ptr + g_dr_foff, fp, fl) }
-    arena.wr8(_dr_fss.ptr + g_dr_foff + fl, 0)
+    mem.wr8(_dr_fss.ptr + g_dr_foff + fl, 0)
     g_dr_foff += fl + 1
 
     g_dr_cnt += 1
@@ -163,28 +164,28 @@ fn _dr_add_lit(path: []u8, dev: []u8, fst: []u8) -> i64 {
     if g_dr_cnt >= DR_MAX { return -1 }
     pl = path.len
     if g_dr_poff + pl + 1 > 16384 { return -1 }
-    for i in 0..pl { arena.wr8(_dr_tmp.ptr + i, path[i]) }
-    arena.wr8(_dr_tmp.ptr + pl, 0)
+    for i in 0..pl { mem.wr8(_dr_tmp.ptr + i, path[i]) }
+    mem.wr8(_dr_tmp.ptr + pl, 0)
     if _dr_has_path(_dr_tmp.ptr, pl) == 1 { return 0 }
     idx = g_dr_cnt
     dr_ents.path_off[idx] = g_dr_poff
     dr_ents.path_len[idx] = pl
-    for i in 0..pl { arena.wr8(_dr_paths.ptr + g_dr_poff + i, path[i]) }
-    arena.wr8(_dr_paths.ptr + g_dr_poff + pl, 0)
+    for i in 0..pl { mem.wr8(_dr_paths.ptr + g_dr_poff + i, path[i]) }
+    mem.wr8(_dr_paths.ptr + g_dr_poff + pl, 0)
     g_dr_poff += pl + 1
 
     dl = dev.len
     dr_ents.dev_off[idx] = g_dr_doff
     dr_ents.dev_len[idx] = dl
-    for i in 0..dl { arena.wr8(_dr_devs.ptr + g_dr_doff + i, dev[i]) }
-    arena.wr8(_dr_devs.ptr + g_dr_doff + dl, 0)
+    for i in 0..dl { mem.wr8(_dr_devs.ptr + g_dr_doff + i, dev[i]) }
+    mem.wr8(_dr_devs.ptr + g_dr_doff + dl, 0)
     g_dr_doff += dl + 1
 
     fl = fst.len
     dr_ents.fs_off[idx] = g_dr_foff
     dr_ents.fs_len[idx] = fl
-    for i in 0..fl { arena.wr8(_dr_fss.ptr + g_dr_foff + i, fst[i]) }
-    arena.wr8(_dr_fss.ptr + g_dr_foff + fl, 0)
+    for i in 0..fl { mem.wr8(_dr_fss.ptr + g_dr_foff + i, fst[i]) }
+    mem.wr8(_dr_fss.ptr + g_dr_foff + fl, 0)
     g_dr_foff += fl + 1
 
     g_dr_cnt += 1
@@ -200,8 +201,8 @@ fn dr_scan() -> i64 {
     g_dr_foff = 0
 
     pm = "/proc/mounts"
-    for i in 0..pm.len { arena.wr8(_dr_proc_path.ptr + i, pm[i]) }
-    arena.wr8(_dr_proc_path.ptr + pm.len, 0)
+    for i in 0..pm.len { mem.wr8(_dr_proc_path.ptr + i, pm[i]) }
+    mem.wr8(_dr_proc_path.ptr + pm.len, 0)
     fd = sys.open(_dr_proc_path.ptr, 0, 0)
     if fd >= 0 {
         tot = 0
@@ -211,24 +212,24 @@ fn dr_scan() -> i64 {
             tot += nr
         }
         sys.close(fd)
-        arena.wr8(_dr_raw.ptr + tot, 0)
+        mem.wr8(_dr_raw.ptr + tot, 0)
         pos = 0
         raw = _dr_raw.ptr
         loop pos < tot {
             le = pos
-            loop le < tot and arena.rd8(raw + le) != 10 { le += 1 }
+            loop le < tot and mem.rd8(raw + le) != 10 { le += 1 }
             # Field 1: device
             d0 = pos
             d1 = d0
-            loop d1 < le and arena.rd8(raw + d1) != 32 { d1 += 1 }
+            loop d1 < le and mem.rd8(raw + d1) != 32 { d1 += 1 }
             # Field 2: mountpoint
             m0 = d1 + 1
             m1 = m0
-            loop m1 < le and arena.rd8(raw + m1) != 32 { m1 += 1 }
+            loop m1 < le and mem.rd8(raw + m1) != 32 { m1 += 1 }
             # Field 3: fstype
             f0 = m1 + 1
             f1 = f0
-            loop f1 < le and arena.rd8(raw + f1) != 32 { f1 += 1 }
+            loop f1 < le and mem.rd8(raw + f1) != 32 { f1 += 1 }
             if d1 > d0 and m1 > m0 and f1 > f0 {
                 dl = d1 - d0
                 fl = f1 - f0
@@ -273,7 +274,7 @@ fn dr_format_row(i: i64, dst: i64, cap: i64) -> i64 {
     pos = 0
     tag = "[DEV] "
     for k in 0..tag.len {
-        arena.wr8(dst + pos, tag[k])
+        mem.wr8(dst + pos, tag[k])
         pos += 1
     }
     pp = dr_path_ptr(i)
@@ -282,40 +283,40 @@ fn dr_format_row(i: i64, dst: i64, cap: i64) -> i64 {
     if shown > 30 { shown = 30 }
     for k in 0..shown {
         if pos < cap - 1 {
-            arena.wr8(dst + pos, arena.rd8(pp + k))
+            mem.wr8(dst + pos, mem.rd8(pp + k))
             pos += 1
         }
     }
     loop pos < 38 and pos < cap - 1 {
-        arena.wr8(dst + pos, 32)
+        mem.wr8(dst + pos, 32)
         pos += 1
     }
-    if pos < cap - 1 { arena.wr8(dst + pos, 40) pos += 1 }
+    if pos < cap - 1 { mem.wr8(dst + pos, 40) pos += 1 }
     fp = dr_fs_ptr(i)
     fl = dr_fs_len(i)
     if fl > 12 { fl = 12 }
     for k in 0..fl {
         if pos < cap - 1 {
-            arena.wr8(dst + pos, arena.rd8(fp + k))
+            mem.wr8(dst + pos, mem.rd8(fp + k))
             pos += 1
         }
     }
     dp = dr_dev_ptr(i)
     dl = dr_dev_len(i)
     if dl > 0 and pos + 2 < cap - 1 {
-        arena.wr8(dst + pos, 32)
+        mem.wr8(dst + pos, 32)
         pos += 1
-        arena.wr8(dst + pos, 32)
+        mem.wr8(dst + pos, 32)
         pos += 1
         if dl > 24 { dl = 24 }
         for k in 0..dl {
             if pos < cap - 1 {
-                arena.wr8(dst + pos, arena.rd8(dp + k))
+                mem.wr8(dst + pos, mem.rd8(dp + k))
                 pos += 1
             }
         }
     }
-    if pos < cap - 1 { arena.wr8(dst + pos, 41) pos += 1 }
-    arena.wr8(dst + pos, 0)
+    if pos < cap - 1 { mem.wr8(dst + pos, 41) pos += 1 }
+    mem.wr8(dst + pos, 0)
     return pos
 }

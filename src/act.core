@@ -249,7 +249,7 @@ fn act_rem_enter(p: i64) -> i64 {
     if cur < 0 or cur >= vfs.v_pget(p, 0) { return 0 }
     np = vfs.v_name_ptr(p, cur)
     nl = vfs.v_eget(p, cur, 0)
-    if nl == 2 and arena.rd8(np) == 46 and arena.rd8(np + 1) == 46 {
+    if nl == 2 and mem.rd8(np) == 46 and mem.rd8(np + 1) == 46 {
         return act_rem_back(p)
     }
     knd = vfs.v_eget(p, cur, 2)
@@ -323,7 +323,7 @@ fn act_rename_open(p: i64) -> i64 {
     if cur < 0 or cur >= vfs.v_pget(p, 0) { return 1 }
     if vfs.v_eget(p, cur, 2) == 1 {
         np = vfs.v_name_ptr(p, cur)
-        if arena.rd8(np) == 46 and arena.rd8(np + 1) == 46 { return 1 }
+        if mem.rd8(np) == 46 and mem.rd8(np + 1) == 46 { return 1 }
     }
     np = vfs.v_name_ptr(p, cur)
     nl = vfs.v_eget(p, cur, 0)
@@ -388,7 +388,7 @@ fn act_hotadd_open(p: i64) -> i64 {
     tl = vfs.v_path_len(p)
     st = 0
     for i in 0..tl {
-        if arena.rd8(tpl + i) == 47 { st = i + 1 }
+        if mem.rd8(tpl + i) == 47 { st = i + 1 }
     }
     lab = tpl + st
     ll = tl - st
@@ -431,10 +431,10 @@ fn act_unpack_open(p: i64) -> i64 {
 fn _act_sub_name(ptr: i64, len: i64, dst: i64) -> i64 {
     m = len
     for i in 0..m {
-        if arena.rd8(ptr + i) == 47 { return -1 }
+        if mem.rd8(ptr + i) == 47 { return -1 }
     }
-    for i in 0..m { arena.wr8(dst + i, arena.rd8(ptr + i)) }
-    arena.wr8(dst + m, 0)
+    for i in 0..m { mem.wr8(dst + i, mem.rd8(ptr + i)) }
+    mem.wr8(dst + m, 0)
     return m
 }
 
@@ -445,9 +445,9 @@ fn act_prompt_submit(p: i64) -> i64 {
     bl = mdl.md_len()
     # trim
     s0 = 0
-    loop s0 < bl and arena.rd8(bp + s0) == 32 { s0 += 1 }
+    loop s0 < bl and mem.rd8(bp + s0) == 32 { s0 += 1 }
     e0 = bl
-    loop e0 > s0 and arena.rd8(bp + e0 - 1) == 32 { e0 -= 1 }
+    loop e0 > s0 and mem.rd8(bp + e0 - 1) == 32 { e0 -= 1 }
     ln = e0 - s0
     bp = bp + s0
     if sub == mdl.MD_P_APP_NAME {
@@ -520,8 +520,8 @@ fn act_prompt_submit(p: i64) -> i64 {
         dp = _act_tmp.ptr
         dl = vfs.v_copy_path(p, dp, 500)
         pos = dl
-        if pos > 0 and arena.rd8(dp + pos - 1) != 47 {
-            arena.wr8(dp + pos, 47)
+        if pos > 0 and mem.rd8(dp + pos - 1) != 47 {
+            mem.wr8(dp + pos, 47)
             pos += 1
         }
         rc = _act_sub_name(bp, ln, dp + pos)
@@ -561,8 +561,8 @@ fn act_prompt_submit(p: i64) -> i64 {
         # Copy URL before md_close clears prompt buffer
         ul = ln
         if ul > 1000 { ul = 1000 }
-        for k in 0..ul { arena.wr8(_act_tmp2.ptr + k, arena.rd8(bp + k)) }
-        arena.wr8(_act_tmp2.ptr + ul, 0)
+        for k in 0..ul { mem.wr8(_act_tmp2.ptr + k, mem.rd8(bp + k)) }
+        mem.wr8(_act_tmp2.ptr + ul, 0)
         mdl.md_close()
         if ul <= 0 { return 0 }
         act_connect_url(tp, _act_tmp2.ptr, ul)
@@ -598,7 +598,7 @@ fn act_prompt_submit(p: i64) -> i64 {
         content = 0
         fpat = bp
         flen = ln
-        if ln > 2 and arena.rd8(bp) == 99 and arena.rd8(bp + 1) == 58 {
+        if ln > 2 and mem.rd8(bp) == 99 and mem.rd8(bp + 1) == 58 {
             content = 1
             fpat = bp + 2
             flen = ln - 2
@@ -668,41 +668,41 @@ fn act_drives_open(target_pane: i64) -> i64 {
         if rl > 0 { mdl.md_list_add_tag(bp, rl, i) }
     }
     sep = "--- Favorites (Hotlist) ---"
-    for k in 0..sep.len { arena.wr8(bp + k, sep[k]) }
+    for k in 0..sep.len { mem.wr8(bp + k, sep[k]) }
     mdl.md_list_add_tag(bp, sep.len, -1)
     hcnt = ops.ops_hot_count()
     for i in 0..hcnt {
         pos = 0
         tag = "[FAV] "
         for k in 0..tag.len {
-            arena.wr8(bp + pos, tag[k])
+            mem.wr8(bp + pos, tag[k])
             pos += 1
         }
         nl = ops.ops_hot_name_len(i)
         if nl > 20 { nl = 20 }
         nptr = ops.ops_hot_name_ptr(i)
         for k in 0..nl {
-            arena.wr8(bp + pos, arena.rd8(nptr + k))
+            mem.wr8(bp + pos, mem.rd8(nptr + k))
             pos += 1
         }
         loop pos < 28 {
-            arena.wr8(bp + pos, 32)
+            mem.wr8(bp + pos, 32)
             pos += 1
         }
         pl = ops.ops_hot_path_len(i)
         if pl > 100 { pl = 100 }
         pptr = ops.ops_hot_path_ptr(i)
         for k in 0..pl {
-            arena.wr8(bp + pos, arena.rd8(pptr + k))
+            mem.wr8(bp + pos, mem.rd8(pptr + k))
             pos += 1
         }
         mdl.md_list_add_tag(bp, pos, 1000 + i)
     }
     add_lbl = "[+ Add current dir to favorites]"
-    for k in 0..add_lbl.len { arena.wr8(bp + k, add_lbl[k]) }
+    for k in 0..add_lbl.len { mem.wr8(bp + k, add_lbl[k]) }
     mdl.md_list_add_tag(bp, add_lbl.len, -2)
     con_lbl = "[+ Connect FTP / SCP (Ctrl+N)]"
-    for k in 0..con_lbl.len { arena.wr8(bp + k, con_lbl[k]) }
+    for k in 0..con_lbl.len { mem.wr8(bp + k, con_lbl[k]) }
     mdl.md_list_add_tag(bp, con_lbl.len, -3)
     g_act_dirty = 1
     return 0
@@ -721,27 +721,27 @@ fn act_hotlist_open(p: i64) -> i64 {
         if nl > 24 { nl = 24 }
         nptr = ops.ops_hot_name_ptr(i)
         for k in 0..nl {
-            arena.wr8(bp + pos, arena.rd8(nptr + k))
+            mem.wr8(bp + pos, mem.rd8(nptr + k))
             pos += 1
         }
         for k in 0..4 {
-            arena.wr8(bp + pos, 32)
+            mem.wr8(bp + pos, 32)
             pos += 1
         }
         pl = ops.ops_hot_path_len(i)
         if pl > 100 { pl = 100 }
         pptr = ops.ops_hot_path_ptr(i)
         for k in 0..pl {
-            arena.wr8(bp + pos, arena.rd8(pptr + k))
+            mem.wr8(bp + pos, mem.rd8(pptr + k))
             pos += 1
         }
         mdl.md_list_add_tag(bp, pos, i)
     }
     add_lbl = "[+ Add current dir to favorites]"
-    for k in 0..add_lbl.len { arena.wr8(bp + k, add_lbl[k]) }
+    for k in 0..add_lbl.len { mem.wr8(bp + k, add_lbl[k]) }
     mdl.md_list_add_tag(bp, add_lbl.len, -2)
     con_lbl = "[+ Connect FTP / SCP (Ctrl+N)]"
-    for k in 0..con_lbl.len { arena.wr8(bp + k, con_lbl[k]) }
+    for k in 0..con_lbl.len { mem.wr8(bp + k, con_lbl[k]) }
     mdl.md_list_add_tag(bp, con_lbl.len, -3)
     g_act_dirty = 1
     return 0
@@ -774,7 +774,7 @@ fn act_props_open(p: i64) -> i64 {
     bp = sys.slice_ptr(_act_tmp[0..1024])
     pos = 0
     pos = fmt.put_str(bp, 1000, pos, "Name:   ")
-    for i in 0..nl { arena.wr8(bp + pos, arena.rd8(np + i)); pos += 1 }
+    for i in 0..nl { mem.wr8(bp + pos, mem.rd8(np + i)); pos += 1 }
     mdl.md_list_add(bp, pos)
     pos = 0
     pos = fmt.put_str(bp, 1000, pos, "Size:   ")
@@ -805,7 +805,7 @@ fn act_props_open(p: i64) -> i64 {
 
 fn _act_ctx_item(s: []u8, tag: i64) -> i64 {
     bp = _act_tmp.ptr
-    for i in 0..s.len { arena.wr8(bp + i, s[i]) }
+    for i in 0..s.len { mem.wr8(bp + i, s[i]) }
     mdl.md_list_add_tag(bp, s.len, tag)
     return 0
 }
@@ -1092,7 +1092,7 @@ fn act_archive_key_enter(p: i64) -> i64 {
     if cur < 0 or cur >= vfs.v_pget(p, 0) { return 1 }
     np = vfs.v_name_ptr(p, cur)
     nl = vfs.v_eget(p, cur, 0)
-    if nl == 2 and arena.rd8(np) == 46 and arena.rd8(np + 1) == 46 {
+    if nl == 2 and mem.rd8(np) == 46 and mem.rd8(np + 1) == 46 {
         vfs.v_arch_parent(p)
         g_act_dirty = 1
         return 0
@@ -1142,8 +1142,8 @@ fn act_pack_run(p: i64, name: i64, nl: i64) -> i64 {
     out = _act_tmp.ptr
     dl = vfs.v_copy_path(1 - p, out, 500)
     pos = dl
-    if pos > 0 and arena.rd8(out + pos - 1) != 47 {
-        arena.wr8(out + pos, 47)
+    if pos > 0 and mem.rd8(out + pos - 1) != 47 {
+        mem.wr8(out + pos, 47)
         pos += 1
     }
     if _act_sub_name(name, nl, out + pos) < 0 {
@@ -1194,8 +1194,8 @@ fn act_unpack_run(p: i64, name: i64, nl: i64) -> i64 {
     tgt = _act_tmp.ptr
     tl = vfs.v_copy_path(1 - p, tgt, 500)
     pos = tl
-    if pos > 0 and arena.rd8(tgt + pos - 1) != 47 {
-        arena.wr8(tgt + pos, 47)
+    if pos > 0 and mem.rd8(tgt + pos - 1) != 47 {
+        mem.wr8(tgt + pos, 47)
         pos += 1
     }
     if nl > 0 {
@@ -1229,7 +1229,7 @@ fn act_copy(p: i64) -> i64 {
         if cur < 0 or cur >= vfs.v_pget(p, 0) { return 0 }
         np = vfs.v_name_ptr(p, cur)
         nl = vfs.v_eget(p, cur, 0)
-        if nl == 2 and arena.rd8(np) == 46 and arena.rd8(np + 1) == 46 { return 0 }
+        if nl == 2 and mem.rd8(np) == 46 and mem.rd8(np + 1) == 46 { return 0 }
         isd = 0
         if vfs.v_eget(p, cur, 2) == 1 { isd = 1 }
         rc = remote.rem_download(np, nl, isd, vfs.v_path_ptr(1 - p), vfs.v_path_len(1 - p))
@@ -1246,7 +1246,7 @@ fn act_copy(p: i64) -> i64 {
         if cur < 0 or cur >= vfs.v_pget(p, 0) { return 0 }
         np = vfs.v_name_ptr(p, cur)
         nl = vfs.v_eget(p, cur, 0)
-        if nl == 2 and arena.rd8(np) == 46 and arena.rd8(np + 1) == 46 { return 0 }
+        if nl == 2 and mem.rd8(np) == 46 and mem.rd8(np + 1) == 46 { return 0 }
         fl = vfs.v_copy_child_path(p, cur, _act_tmp.ptr, 1000)
         isd = 0
         if vfs.v_eget(p, cur, 2) == 1 { isd = 1 }
@@ -1292,8 +1292,8 @@ fn act_apps_add_open() -> i64 {
 @no_alloc
 fn _app_dlg_store(dst: i64, cap: i64, src: i64, n: i64) -> i64 {
     if n > cap - 1 { n = cap - 1 }
-    for i in 0..n { arena.wr8(dst + i, arena.rd8(src + i)) }
-    arena.wr8(dst + n, 0)
+    for i in 0..n { mem.wr8(dst + i, mem.rd8(src + i)) }
+    mem.wr8(dst + n, 0)
     return n
 }
 
@@ -1303,7 +1303,7 @@ fn act_delete_open(p: i64) -> i64 {
     cur = vfs.v_pget(p, 1)
     np = vfs.v_name_ptr(p, cur)
     nl = vfs.v_eget(p, cur, 0)
-    if cnt == 0 and nl == 2 and arena.rd8(np) == 46 and arena.rd8(np + 1) == 46 { return 1 }
+    if cnt == 0 and nl == 2 and mem.rd8(np) == 46 and mem.rd8(np + 1) == 46 { return 1 }
     t = "Confirm delete"
     h = "Enter/Y delete | Esc/N cancel"
     mdl.md_open_confirm(mdl.MD_C_DELETE, t, h, p)
@@ -1488,7 +1488,7 @@ fn act_clip_paste_editor() -> i64 {
     cp = clip.clip_ptr()
     n = clip.clip_len()
     for i in 0..n {
-        editor.ed_insert_ch(arena.rd8(cp + i))
+        editor.ed_insert_ch(mem.rd8(cp + i))
     }
     g_act_dirty = 1
     return 0
@@ -1508,7 +1508,7 @@ fn act_clip_paste_goto() -> i64 {
     cp = clip.clip_ptr()
     n = clip.clip_len()
     for i in 0..n {
-        c = arena.rd8(cp + i)
+        c = mem.rd8(cp + i)
         if c >= 32 and c <= 126 { ui_shell.ui_goto_ch(c) }
     }
     g_act_dirty = 1
@@ -1522,7 +1522,7 @@ fn act_ins_name(p: i64) -> i64 {
     np = vfs.v_name_ptr(p, cur)
     nl = vfs.v_eget(p, cur, 0)
     if ui_shell.ui_cmd_len() > 0 { ui_shell.ui_cmd_ch(32) }
-    for i in 0..nl { ui_shell.ui_cmd_ch(arena.rd8(np + i)) }
+    for i in 0..nl { ui_shell.ui_cmd_ch(mem.rd8(np + i)) }
     g_act_dirty = 1
     return 0
 }
@@ -1534,7 +1534,7 @@ fn act_ins_path(p: i64) -> i64 {
     if ui_shell.ui_cmd_len() > 0 { ui_shell.ui_cmd_ch(32) }
     if vfs.v_child_path_into(p, cur, _act_tmp.ptr, 1000) > 0 {
         n = _act_slen(_act_tmp.ptr)
-        for i in 0..n { ui_shell.ui_cmd_ch(arena.rd8(_act_tmp.ptr + i)) }
+        for i in 0..n { ui_shell.ui_cmd_ch(mem.rd8(_act_tmp.ptr + i)) }
     }
     g_act_dirty = 1
     return 0
@@ -1785,7 +1785,7 @@ fn act_key(kc: i64, ctrl: i64, alt: i64, shift: i64, ch: i64, p: i64) -> i64 {
             cp = clip.clip_ptr()
             n = clip.clip_len()
             for i in 0..n {
-                c = arena.rd8(cp + i)
+                c = mem.rd8(cp + i)
                 if c != 10 and c != 13 { ui_shell.ui_cmd_ch(c) }
             }
             g_act_dirty = 1

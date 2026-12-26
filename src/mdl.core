@@ -6,6 +6,7 @@
 //! The module is pure state — `ui_shell` renders it and dispatches submissions.
 
 import std.arena
+import std.mem
 import std.fmt
 import std.sys
 import std.text_input
@@ -92,7 +93,7 @@ fn md_sub_set(v: i64) -> i64 {
 @no_alloc
 fn _md_slen(ptr: i64) -> i64 {
     i = 0
-    loop i < 500 and arena.rd8(ptr + i) != 0 { i += 1 }
+    loop i < 500 and mem.rd8(ptr + i) != 0 { i += 1 }
     return i
 }
 
@@ -105,8 +106,8 @@ fn md_hint_len() -> i64 = _md_slen(_md_hint.ptr)
 fn _md_set_str(dst: i64, cap: i64, src: i64, n: i64) -> i64 {
     m = n
     if m > cap - 1 { m = cap - 1 }
-    for i in 0..m { arena.wr8(dst + i, arena.rd8(src + i)) }
-    arena.wr8(dst + m, 0)
+    for i in 0..m { mem.wr8(dst + i, mem.rd8(src + i)) }
+    mem.wr8(dst + m, 0)
     return m
 }
 

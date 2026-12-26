@@ -10,6 +10,7 @@
 //! member folders (30 checks).
 
 import std.arena
+import std.mem
 import std.string
 import std.file
 import std.fmt
@@ -40,7 +41,7 @@ var g_ut_dl: i64
 
 fn _ut_cfg_seed() -> i64 {
     p = "/tmp/sc_ui/apps_test.toml"
-    for i in 0..p.len { arena.wr8(_ut_cfg_lit.ptr + i, p[i]) }
+    for i in 0..p.len { mem.wr8(_ut_cfg_lit.ptr + i, p[i]) }
     return p.len
 }
 
@@ -78,13 +79,13 @@ fn _ut_put(dir: []u8, name: []u8, body: []u8) -> i64 {
     dl = fmt.finish_cstr(_ut_a.ptr, 1024, fmt.put_str(_ut_a.ptr, 1024, 0, dir))
     nl = fmt.finish_cstr(_ut_b.ptr, 512, fmt.put_str(_ut_b.ptr, 512, 0, name))
     pos = dl
-    arena.wr8(_ut_a.ptr + pos, 47)
+    mem.wr8(_ut_a.ptr + pos, 47)
     pos += 1
     for i in 0..nl {
-        arena.wr8(_ut_a.ptr + pos, arena.rd8(_ut_b.ptr + i))
+        mem.wr8(_ut_a.ptr + pos, mem.rd8(_ut_b.ptr + i))
         pos += 1
     }
-    arena.wr8(_ut_a.ptr + pos, 0)
+    mem.wr8(_ut_a.ptr + pos, 0)
     fd = sys.open(_ut_a.ptr, 577, 420)
     if fd < 0 { return -1 }
     sys.write(fd, sys.slice_ptr(body), body.len)
@@ -114,13 +115,13 @@ fn _ut_exists(dir: []u8, name: []u8) -> i64 {
     dl = fmt.finish_cstr(_ut_a.ptr, 1024, fmt.put_str(_ut_a.ptr, 1024, 0, dir))
     nl = fmt.finish_cstr(_ut_b.ptr, 512, fmt.put_str(_ut_b.ptr, 512, 0, name))
     pos = dl
-    arena.wr8(_ut_a.ptr + pos, 47)
+    mem.wr8(_ut_a.ptr + pos, 47)
     pos += 1
     for i in 0..nl {
-        arena.wr8(_ut_a.ptr + pos, arena.rd8(_ut_b.ptr + i))
+        mem.wr8(_ut_a.ptr + pos, mem.rd8(_ut_b.ptr + i))
         pos += 1
     }
-    arena.wr8(_ut_a.ptr + pos, 0)
+    mem.wr8(_ut_a.ptr + pos, 0)
     return fs.exists(_ut_a.ptr)
 }
 
@@ -131,7 +132,7 @@ fn _ut_path_is(p: i64, s: []u8) -> i64 {
     if pl != n { return 0 }
     pp = vfs.v_path_ptr(p)
     for i in 0..pl {
-        if arena.rd8(pp + i) != arena.rd8(_ut_c.ptr + i) { return 0 }
+        if mem.rd8(pp + i) != mem.rd8(_ut_c.ptr + i) { return 0 }
     }
     return 1
 }
@@ -320,7 +321,7 @@ fn stest_ui() -> i64 {
     _ut_chk(23, ok_find)
     mdl.md_close()
     act.act_find_open(0)
-    for i in 0..g_ut_dl { act.act_modal_key(0, arena.rd8(_ut_d.ptr + i), 0) }
+    for i in 0..g_ut_dl { act.act_modal_key(0, mem.rd8(_ut_d.ptr + i), 0) }
     act.act_modal_key(28, 0, 0)
     ok_find2 = 0
     if mdl.md_kind() == 2 and mdl.md_cnt() >= 1 { ok_find2 = 1 }
@@ -353,7 +354,7 @@ fn stest_ui() -> i64 {
     act.act_mask_open(0, 1)
     name_p = _ut_c.ptr
     mlen = fmt.finish_cstr(name_p, 64, fmt.put_str(name_p, 64, 0, "*.txt"))
-    for i in 0..mlen { act.act_modal_key(0, arena.rd8(name_p + i), 0) }
+    for i in 0..mlen { act.act_modal_key(0, mem.rd8(name_p + i), 0) }
     act.act_modal_key(28, 0, 0)
     ok_msk = 0
     if vfs.v_sel_cnt(0) >= 1 { ok_msk = 1 }

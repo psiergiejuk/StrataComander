@@ -2,6 +2,7 @@
 //! Pure STRATA, static result table, no heap and no libc.
 
 import std.arena
+import std.mem
 import std.fs
 import std.sys
 import vfs
@@ -39,7 +40,7 @@ fn _fd_entry_ptr(i: i64) -> i64 {
 @no_alloc
 fn _fd_len(p: i64) -> i64 {
     i = 0
-    loop i < 1000 and arena.rd8(p + i) != 0 { i += 1 }
+    loop i < 1000 and mem.rd8(p + i) != 0 { i += 1 }
     return i
 }
 
@@ -47,8 +48,8 @@ fn _fd_len(p: i64) -> i64 {
 fn _fd_copy(src: i64, dst: i64, cap: i64) -> i64 {
     n = _fd_len(src)
     if n > cap - 1 { n = cap - 1 }
-    for i in 0..n { arena.wr8(dst + i, arena.rd8(src + i)) }
-    arena.wr8(dst + n, 0)
+    for i in 0..n { mem.wr8(dst + i, mem.rd8(src + i)) }
+    mem.wr8(dst + n, 0)
     return n
 }
 
@@ -59,7 +60,7 @@ fn _fd_glob(ptr: i64, n: i64, pat: i64, pl: i64) -> i64 {
     star = -1
     mi = 0
     loop i < n {
-        if j < pl and arena.rd8(pat + j) == 63 {
+        if j < pl and mem.rd8(pat + j) == 63 {
             i += 1
             j += 1
             continue
@@ -69,7 +70,7 @@ fn _fd_glob(ptr: i64, n: i64, pat: i64, pl: i64) -> i64 {
             j += 1
             continue
         }
-        if j < pl and arena.rd8(pat + j) == 42 {
+        if j < pl and mem.rd8(pat + j) == 42 {
             star = j
             j += 1
             mi = i
@@ -83,7 +84,7 @@ fn _fd_glob(ptr: i64, n: i64, pat: i64, pl: i64) -> i64 {
         }
         return 0
     }
-    loop j < pl and arena.rd8(pat + j) == 42 { j += 1 }
+    loop j < pl and mem.rd8(pat + j) == 42 { j += 1 }
     if j >= pl { return 1 }
     return 0
 }
@@ -91,7 +92,7 @@ fn _fd_glob(ptr: i64, n: i64, pat: i64, pl: i64) -> i64 {
 @no_alloc
 fn _fd_has_wild(pat: i64, pl: i64) -> i64 {
     for i in 0..pl {
-        if arena.rd8(pat + i) == 42 or arena.rd8(pat + i) == 63 { return 1 }
+        if mem.rd8(pat + i) == 42 or mem.rd8(pat + i) == 63 { return 1 }
     }
     return 0
 }
@@ -115,13 +116,13 @@ fn find_set_mask(ptr: i64, len: i64) -> i64 {
     g_fd_mask_plen = _fd_copy(ptr, _fd_mask.ptr, 128)
     if len >= 0 { g_fd_mask_plen = len }
     if g_fd_mask_plen > 120 { g_fd_mask_plen = 120 }
-    arena.wr8(_fd_mask.ptr + g_fd_mask_plen, 0)
+    mem.wr8(_fd_mask.ptr + g_fd_mask_plen, 0)
     return g_fd_mask_plen
 }
 
 fn find_clear_mask() -> i64 {
     g_fd_mask_plen = 0
-    arena.wr8(_fd_mask.ptr, 0)
+    mem.wr8(_fd_mask.ptr, 0)
     return 0
 }
 
@@ -183,24 +184,24 @@ fn _fd_walk(dir: i64, depth: i64) -> i64 {
             nl = _fd_len(np)
             skip = 0
             if nl == 0 { skip = 1 }
-            if nl == 1 and arena.rd8(np) == 46 { skip = 1 }
-            if nl == 2 and arena.rd8(np) == 46 and arena.rd8(np + 1) == 46 { skip = 1 }
+            if nl == 1 and mem.rd8(np) == 46 { skip = 1 }
+            if nl == 2 and mem.rd8(np) == 46 and mem.rd8(np + 1) == 46 { skip = 1 }
             if skip == 0 {
                 cp = _fd_wp(depth + 1)
                 dl = _fd_len(dir)
-                for i in 0..dl { arena.wr8(cp + i, arena.rd8(dir + i)) }
+                for i in 0..dl { mem.wr8(cp + i, mem.rd8(dir + i)) }
                 pos = dl
-                if pos > 0 and arena.rd8(cp + pos - 1) != 47 {
-                    arena.wr8(cp + pos, 47)
+                if pos > 0 and mem.rd8(cp + pos - 1) != 47 {
+                    mem.wr8(cp + pos, 47)
                     pos += 1
                 }
                 for i in 0..nl {
                     if pos < 1000 {
-                        arena.wr8(cp + pos, arena.rd8(np + i))
+                        mem.wr8(cp + pos, mem.rd8(np + i))
                         pos += 1
                     }
                 }
-                arena.wr8(cp + pos, 0)
+                mem.wr8(cp + pos, 0)
                 mode = 0
                 sz = 0
                 if sys.lstat(cp, sp) == 0 {
@@ -247,7 +248,7 @@ fn find_run(root: i64, pat: i64, pat_len: i64, content: i64) -> i64 {
     g_fd_plen = _fd_copy(pat, _fd_pat.ptr, 128)
     if pat_len >= 0 { g_fd_plen = pat_len }
     if g_fd_plen > 120 { g_fd_plen = 120 }
-    arena.wr8(_fd_pat.ptr + g_fd_plen, 0)
+    mem.wr8(_fd_pat.ptr + g_fd_plen, 0)
     _fd_walk(root, 0)
     return g_fd_cnt
 }
@@ -262,13 +263,13 @@ fn find_split_dir(i: i64, dst: i64, cap: i64) -> i64 {
     n = fdr.plen[i]
     cut = 0
     for k in 0..n {
-        if arena.rd8(p + k) == 47 { cut = k }
+        if mem.rd8(p + k) == 47 { cut = k }
     }
     m = cut
     if m == 0 { m = 1 }
     if m > cap - 1 { m = cap - 1 }
-    for k in 0..m { arena.wr8(dst + k, arena.rd8(p + k)) }
-    arena.wr8(dst + m, 0)
+    for k in 0..m { mem.wr8(dst + k, mem.rd8(p + k)) }
+    mem.wr8(dst + m, 0)
     return m
 }
 
@@ -278,7 +279,7 @@ fn find_base_ptr(i: i64) -> i64 {
     n = fdr.plen[i]
     cut = 0
     for k in 0..n {
-        if arena.rd8(p + k) == 47 { cut = k }
+        if mem.rd8(p + k) == 47 { cut = k }
     }
     return p + cut + 1
 }
@@ -289,7 +290,7 @@ fn find_base_len(i: i64) -> i64 {
     n = fdr.plen[i]
     cut = 0
     for k in 0..n {
-        if arena.rd8(p + k) == 47 { cut = k }
+        if mem.rd8(p + k) == 47 { cut = k }
     }
     return n - cut - 1
 }

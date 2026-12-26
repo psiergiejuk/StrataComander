@@ -10,6 +10,7 @@
 //! Zero libc, zero heap: static plan table (512 steps) and 262144-byte copy buffer.
 
 import std.arena
+import std.mem
 import std.atomic
 import std.fmt
 import std.fs
@@ -59,7 +60,7 @@ fn _tk_src(i: i64) -> i64 {
 @no_alloc
 fn _tk_slen(p: i64) -> i64 {
     i = 0
-    loop i < 500 and arena.rd8(p + i) != 0 { i += 1 }
+    loop i < 500 and mem.rd8(p + i) != 0 { i += 1 }
     return i
 }
 
@@ -67,8 +68,8 @@ fn _tk_slen(p: i64) -> i64 {
 fn _tk_copy(src: i64, dst: i64, cap: i64) -> i64 {
     n = _tk_slen(src)
     if n > cap - 1 { n = cap - 1 }
-    for i in 0..n { arena.wr8(dst + i, arena.rd8(src + i)) }
-    arena.wr8(dst + n, 0)
+    for i in 0..n { mem.wr8(dst + i, mem.rd8(src + i)) }
+    mem.wr8(dst + n, 0)
     return n
 }
 
@@ -76,19 +77,19 @@ fn _tk_copy(src: i64, dst: i64, cap: i64) -> i64 {
 fn _tk_join(dir: i64, name: i64, nl: i64, dst: i64, cap: i64) -> i64 {
     dl = _tk_slen(dir)
     if dl > cap - 2 { dl = cap - 2 }
-    for i in 0..dl { arena.wr8(dst + i, arena.rd8(dir + i)) }
+    for i in 0..dl { mem.wr8(dst + i, mem.rd8(dir + i)) }
     pos = dl
-    if pos > 0 and arena.rd8(dst + pos - 1) != 47 {
-        arena.wr8(dst + pos, 47)
+    if pos > 0 and mem.rd8(dst + pos - 1) != 47 {
+        mem.wr8(dst + pos, 47)
         pos += 1
     }
     for i in 0..nl {
         if pos < cap - 1 {
-            arena.wr8(dst + pos, arena.rd8(name + i))
+            mem.wr8(dst + pos, mem.rd8(name + i))
             pos += 1
         }
     }
-    arena.wr8(dst + pos, 0)
+    mem.wr8(dst + pos, 0)
     return pos
 }
 
@@ -96,7 +97,7 @@ fn _tk_join(dir: i64, name: i64, nl: i64, dst: i64, cap: i64) -> i64 {
 fn _tk_base_ptr(p: i64) -> i64 {
     n = _tk_slen(p)
     i = n
-    loop i > 0 and arena.rd8(p + i - 1) != 47 { i -= 1 }
+    loop i > 0 and mem.rd8(p + i - 1) != 47 { i -= 1 }
     return p + i
 }
 
@@ -106,11 +107,11 @@ fn _tk_set_label(msg: []u8, name: i64, nl: i64) -> i64 {
     m = fmt.put_str(bp, 512, 0, msg)
     for i in 0..nl {
         if m < 500 {
-            arena.wr8(bp + m, arena.rd8(name + i))
+            mem.wr8(bp + m, mem.rd8(name + i))
             m += 1
         }
     }
-    arena.wr8(bp + m, 0)
+    mem.wr8(bp + m, 0)
     return m
 }
 
@@ -136,7 +137,7 @@ fn _tk_reset() -> i64 {
     g_tk_dirs = 0
     g_tk_bytes = 0
     g_tk_depth = 0
-    arena.wr8(_tk_label.ptr, 0)
+    mem.wr8(_tk_label.ptr, 0)
     return 0
 }
 
@@ -181,8 +182,8 @@ fn _tk_plan_copy_tree(src: i64, dst: i64, depth: i64) -> i64 {
             nl = _tk_slen(np)
             skip = 0
             if nl == 0 { skip = 1 }
-            if nl == 1 and arena.rd8(np) == 46 { skip = 1 }
-            if nl == 2 and arena.rd8(np) == 46 and arena.rd8(np + 1) == 46 { skip = 1 }
+            if nl == 1 and mem.rd8(np) == 46 { skip = 1 }
+            if nl == 2 and mem.rd8(np) == 46 and mem.rd8(np + 1) == 46 { skip = 1 }
             if skip == 0 {
                 cs = _tk_wp(depth + 1, 0)
                 cd = _tk_wp(depth + 1, 1024)
@@ -223,7 +224,7 @@ fn _tk_plan_copy_tree(src: i64, dst: i64, depth: i64) -> i64 {
 @no_alloc
 fn _tk_plan_del_tree(path: i64, depth: i64) -> i64 {
     if depth > 24 { return -10 }
-    if _tk_slen(path) <= 1 and arena.rd8(path) == 47 { return -8 }
+    if _tk_slen(path) <= 1 and mem.rd8(path) == 47 { return -8 }
     dp = _tk_dents.ptr + depth * 4096
     sp = _tk_stat.ptr
     fd = sys.open(path, 65536, 0)
@@ -241,8 +242,8 @@ fn _tk_plan_del_tree(path: i64, depth: i64) -> i64 {
             nl = _tk_slen(np)
             skip = 0
             if nl == 0 { skip = 1 }
-            if nl == 1 and arena.rd8(np) == 46 { skip = 1 }
-            if nl == 2 and arena.rd8(np) == 46 and arena.rd8(np + 1) == 46 { skip = 1 }
+            if nl == 1 and mem.rd8(np) == 46 { skip = 1 }
+            if nl == 2 and mem.rd8(np) == 46 and mem.rd8(np + 1) == 46 { skip = 1 }
             if skip == 0 {
                 cs = _tk_wp(depth + 1, 0)
                 _tk_join(path, np, nl, cs, 1000)
@@ -346,7 +347,7 @@ fn task_start(op: i64, src_pane: i64, dst_pane: i64) -> i64 {
             if idx < 0 { continue }
             if vfs.v_eget(src_pane, idx, 0) == 2 {
                 np = vfs.v_name_ptr(src_pane, idx)
-                if arena.rd8(np) == 46 and arena.rd8(np + 1) == 46 { continue }
+                if mem.rd8(np) == 46 and mem.rd8(np + 1) == 46 { continue }
             }
             if _tk_plan_entry(src_pane, idx, dst_pane, op) < 0 { n = -1 }
         }
@@ -354,7 +355,7 @@ fn task_start(op: i64, src_pane: i64, dst_pane: i64) -> i64 {
         cur = vfs.v_pget(src_pane, 1)
         np = vfs.v_name_ptr(src_pane, cur)
         nl = vfs.v_eget(src_pane, cur, 0)
-        if nl == 2 and arena.rd8(np) == 46 and arena.rd8(np + 1) == 46 { return -8 }
+        if nl == 2 and mem.rd8(np) == 46 and mem.rd8(np + 1) == 46 { return -8 }
         n = _tk_plan_entry(src_pane, cur, dst_pane, op)
     }
     if n < 0 and g_tk_err != 0 { return g_tk_err }
@@ -575,13 +576,13 @@ fn task_status_msg() -> i64 {
 @no_alloc
 fn task_rename(p: i64, idx: i64, name: i64, nl: i64) -> i64 {
     if nl <= 0 { return -1 }
-    if arena.rd8(name) == 46 and nl == 1 { return -1 }
+    if mem.rd8(name) == 46 and nl == 1 { return -1 }
     cur = idx
     if cur < 0 { cur = vfs.v_pget(p, 1) }
     sp = _tk_tmp.ptr
     if vfs.v_child_path_into(p, cur, sp, 500) <= 0 { return -2 }
     for i in 0..nl {
-        c = arena.rd8(name + i)
+        c = mem.rd8(name + i)
         if c == 47 { return -3 }
     }
     dp = _tk_tmp.ptr + 512
@@ -590,7 +591,7 @@ fn task_rename(p: i64, idx: i64, name: i64, nl: i64) -> i64 {
     if _tk_slen(sp) == _tk_slen(dp) {
         same = 1
         for i in 0..nl {
-            if arena.rd8(sp + _tk_slen(sp) - nl + i) != arena.rd8(dp + _tk_slen(dp) - nl + i) {
+            if mem.rd8(sp + _tk_slen(sp) - nl + i) != mem.rd8(dp + _tk_slen(dp) - nl + i) {
                 same = 0
                 break
             }

@@ -110,9 +110,9 @@ fn ops_out_lines() -> i64 {
     op = _ops_ptr_out()
     n = 0
     for i in 0..g_ops_out_len {
-        if arena.rd8(op + i) == 10 { n += 1 }
+        if mem.rd8(op + i) == 10 { n += 1 }
     }
-    if g_ops_out_len > 0 and arena.rd8(op + g_ops_out_len - 1) != 10 { n += 1 }
+    if g_ops_out_len > 0 and mem.rd8(op + g_ops_out_len - 1) != 10 { n += 1 }
     g_ops_lines_n = n
     g_ops_lines_for_len = g_ops_out_len
     return n
@@ -179,9 +179,9 @@ fn ops_append_out(ptr: i64, n: i64) -> i64 {
     m = n
     if m > room { m = room }
     op = _ops_ptr_out()
-    for k in 0..m { arena.wr8(op + g_ops_out_len + k, arena.rd8(ptr + k)) }
+    for k in 0..m { mem.wr8(op + g_ops_out_len + k, mem.rd8(ptr + k)) }
     g_ops_out_len += m
-    arena.wr8(op + g_ops_out_len, 0)
+    mem.wr8(op + g_ops_out_len, 0)
     g_ops_has_out = 1
     return g_ops_out_len
 }
@@ -192,7 +192,7 @@ fn ops_clear_out() -> i64 {
     g_ops_out_len = 0
     g_ops_has_out = 0
     g_ops_rc = 0
-    arena.wr8(_ops_ptr_out(), 0)
+    mem.wr8(_ops_ptr_out(), 0)
     return 0
 }
 
@@ -205,7 +205,7 @@ fn ops_set_notice(title: []u8, msg: []u8, rc: i64) {
 @no_alloc
 fn _base_name_len(ptr: i64, n: i64) -> i64 {
     i = n
-    loop i > 0 and arena.rd8(ptr + i - 1) != 47 { i -= 1 }
+    loop i > 0 and mem.rd8(ptr + i - 1) != 47 { i -= 1 }
     return i
 }
 
@@ -215,8 +215,8 @@ var g_ops_last_copy_bytes: i64
 fn _ops_cstr_eq_mem(a: i64, b: i64) -> i64 {
     i = 0
     loop i < 1020 {
-        ca = arena.rd8(a + i)
-        cb = arena.rd8(b + i)
+        ca = mem.rd8(a + i)
+        cb = mem.rd8(b + i)
         if ca != cb { return 0 }
         if ca == 0 { return 1 }
         i += 1
@@ -283,7 +283,7 @@ fn ops_copy_file(src_ptr: i64, dst_ptr: i64) -> i64 {
 @no_alloc
 fn _ops_cstr_len(p: i64) -> i64 {
     i = 0
-    loop i < 1020 and arena.rd8(p + i) != 0 { i += 1 }
+    loop i < 1020 and mem.rd8(p + i) != 0 { i += 1 }
     return i
 }
 
@@ -292,19 +292,19 @@ fn _ops_is_subpath(parent_p: i64, child_p: i64) -> i64 {
     pl = _ops_cstr_len(parent_p)
     cl = _ops_cstr_len(child_p)
     if pl == 0 or cl <= pl { return 0 }
-    if pl == 1 and arena.rd8(parent_p) == 47 { return 1 }
+    if pl == 1 and mem.rd8(parent_p) == 47 { return 1 }
     for i in 0..pl {
-        if arena.rd8(parent_p + i) != arena.rd8(child_p + i) { return 0 }
+        if mem.rd8(parent_p + i) != mem.rd8(child_p + i) { return 0 }
     }
-    if arena.rd8(child_p + pl) == 47 { return 1 }
+    if mem.rd8(child_p + pl) == 47 { return 1 }
     return 0
 }
 
 @no_alloc
 fn _ops_is_dotdot(p: i64) -> i64 {
-    if arena.rd8(p) == 46 and arena.rd8(p + 1) == 46 and arena.rd8(p + 2) == 0 { return 1 }
+    if mem.rd8(p) == 46 and mem.rd8(p + 1) == 46 and mem.rd8(p + 2) == 0 { return 1 }
     l = _ops_cstr_len(p)
-    if l >= 3 and arena.rd8(p + l - 3) == 47 and arena.rd8(p + l - 2) == 46 and arena.rd8(p + l - 1) == 46 {
+    if l >= 3 and mem.rd8(p + l - 3) == 47 and mem.rd8(p + l - 2) == 46 and mem.rd8(p + l - 1) == 46 {
         return 1
     }
     return 0
@@ -315,21 +315,21 @@ fn _ops_join_c(dir_p: i64, dir_l: i64, name_p: i64, name_l: i64, dst_p: i64, cap
     pos = 0
     i = 0
     loop i < dir_l and pos < cap - 2 {
-        arena.wr8(dst_p + pos, arena.rd8(dir_p + i))
+        mem.wr8(dst_p + pos, mem.rd8(dir_p + i))
         pos += 1
         i += 1
     }
-    if pos > 0 and arena.rd8(dst_p + pos - 1) != 47 and pos < cap - 2 {
-        arena.wr8(dst_p + pos, 47)
+    if pos > 0 and mem.rd8(dst_p + pos - 1) != 47 and pos < cap - 2 {
+        mem.wr8(dst_p + pos, 47)
         pos += 1
     }
     j = 0
     loop j < name_l and pos < cap - 1 {
-        arena.wr8(dst_p + pos, arena.rd8(name_p + j))
+        mem.wr8(dst_p + pos, mem.rd8(name_p + j))
         pos += 1
         j += 1
     }
-    arena.wr8(dst_p + pos, 0)
+    mem.wr8(dst_p + pos, 0)
     return pos
 }
 
@@ -337,12 +337,12 @@ fn _ops_join_c(dir_p: i64, dir_l: i64, name_p: i64, name_l: i64, dst_p: i64, cap
 fn _ops_copy_cstr(dst_p: i64, src_p: i64, cap: i64) -> i64 {
     i = 0
     loop i < cap - 1 {
-        c = arena.rd8(src_p + i)
+        c = mem.rd8(src_p + i)
         if c == 0 { break }
-        arena.wr8(dst_p + i, c)
+        mem.wr8(dst_p + i, c)
         i += 1
     }
-    arena.wr8(dst_p + i, 0)
+    mem.wr8(dst_p + i, 0)
     return i
 }
 
@@ -406,8 +406,8 @@ fn ops_copy_dir_rec(src_ptr: i64, dst_ptr: i64) -> i64 {
                 np = dp + off + 19
                 nl = _ops_cstr_len(np)
                 is_dot = 0
-                if nl == 1 and arena.rd8(np) == 46 { is_dot = 1 }
-                if nl == 2 and arena.rd8(np) == 46 and arena.rd8(np + 1) == 46 { is_dot = 1 }
+                if nl == 1 and mem.rd8(np) == 46 { is_dot = 1 }
+                if nl == 2 and mem.rd8(np) == 46 and mem.rd8(np + 1) == 46 { is_dot = 1 }
                 if is_dot == 0 and nl > 0 {
                     _ops_join_c(cur_s, csl, np, nl, csp, 511)
                     _ops_join_c(cur_d, cdl, np, nl, cdp, 511)
@@ -467,7 +467,7 @@ fn ops_mkdir(path_ptr: i64) -> i64 {
 fn ops_delete_dir_rec(path_ptr: i64) -> i64 {
     pl = _ops_cstr_len(path_ptr)
     if pl <= 0 { return -1 }
-    if pl == 1 and arena.rd8(path_ptr) == 47 { return -8 }
+    if pl == 1 and mem.rd8(path_ptr) == 47 { return -8 }
     qbase = _ops_qsrc.ptr
     _ops_copy_cstr(qbase, path_ptr, 512)
     qhead = 0
@@ -492,8 +492,8 @@ fn ops_delete_dir_rec(path_ptr: i64) -> i64 {
                 nl = _ops_cstr_len(np)
                 skip = 0
                 if nl == 0 { skip = 1 }
-                if nl == 1 and arena.rd8(np) == 46 { skip = 1 }
-                if nl == 2 and arena.rd8(np) == 46 and arena.rd8(np + 1) == 46 { skip = 1 }
+                if nl == 1 and mem.rd8(np) == 46 { skip = 1 }
+                if nl == 2 and mem.rd8(np) == 46 and mem.rd8(np + 1) == 46 { skip = 1 }
                 if skip == 0 {
                     _ops_join_c(cur, cl, np, nl, csrc, 1020)
                     ft = 0
@@ -534,20 +534,20 @@ fn ops_delete_path(path_ptr: i64, is_dir: i64) -> i64 {
 fn _build_dst_same_name(dst_pane: i64, src_ptr: i64, src_len: i64, out_ptr: i64) -> i64 {
     dp = vfs.v_path_ptr(dst_pane)
     dl = vfs.v_path_len(dst_pane)
-    for i in 0..dl { arena.wr8(out_ptr + i, arena.rd8(dp + i)) }
+    for i in 0..dl { mem.wr8(out_ptr + i, mem.rd8(dp + i)) }
     pos = dl
-    if pos > 0 and arena.rd8(out_ptr + pos - 1) != 47 {
-        arena.wr8(out_ptr + pos, 47)
+    if pos > 0 and mem.rd8(out_ptr + pos - 1) != 47 {
+        mem.wr8(out_ptr + pos, 47)
         pos += 1
     }
     bs = _base_name_len(src_ptr, src_len)
     for j in bs..src_len {
         if pos < 1020 {
-            arena.wr8(out_ptr + pos, arena.rd8(src_ptr + j))
+            mem.wr8(out_ptr + pos, mem.rd8(src_ptr + j))
             pos += 1
         }
     }
-    arena.wr8(out_ptr + pos, 0)
+    mem.wr8(out_ptr + pos, 0)
     return pos
 }
 
@@ -559,16 +559,16 @@ fn ops_do_pane_op(op_kind: i64, src_pane: i64, dst_pane: i64) -> i64 {
     if op_kind == 7 {
         pp = vfs.v_path_ptr(src_pane)
         pl = vfs.v_path_len(src_pane)
-        for i in 0..pl { arena.wr8(dp + i, arena.rd8(pp + i)) }
+        for i in 0..pl { mem.wr8(dp + i, mem.rd8(pp + i)) }
         pos = pl
-        if pos > 0 and arena.rd8(dp + pos - 1) != 47 {
-            arena.wr8(dp + pos, 47)
+        if pos > 0 and mem.rd8(dp + pos - 1) != 47 {
+            mem.wr8(dp + pos, 47)
             pos += 1
         }
         nm = "new_dir"
-        for j in 0..nm.len { arena.wr8(dp + pos + j, nm[j]) }
+        for j in 0..nm.len { mem.wr8(dp + pos + j, nm[j]) }
         pos += nm.len
-        arena.wr8(dp + pos, 0)
+        mem.wr8(dp + pos, 0)
         rc = ops_mkdir(dp)
         vfs.v_refresh(src_pane)
         _set_title("F7 Mkdir")
@@ -675,19 +675,19 @@ fn ops_load_config() -> i64 {
     cp = _ops_ptr_cfg()
     nr = file.read_all("strcomander.toml", cp, 8191)
     if nr <= 0 { return g_ops_tool_cnt }
-    arena.wr8(cp + nr, 0)
+    mem.wr8(cp + nr, 0)
     sec = 0
     parsed_tools = 0
     pos = 0
     loop pos < nr {
         ls = pos
-        loop pos < nr and arena.rd8(cp + pos) != 10 { pos += 1 }
+        loop pos < nr and mem.rd8(cp + pos) != 10 { pos += 1 }
         le = pos
-        if pos < nr and arena.rd8(cp + pos) == 10 { pos += 1 }
+        if pos < nr and mem.rd8(cp + pos) == 10 { pos += 1 }
         ls = toml.trim_left(cp, ls, le)
         le = toml.trim_right(cp, ls, le)
-        if ls >= le or arena.rd8(cp + ls) == 35 { continue }
-        if arena.rd8(cp + ls) == 91 {
+        if ls >= le or mem.rd8(cp + ls) == 35 { continue }
+        if mem.rd8(cp + ls) == 91 {
             sec = 0
             if toml.match_key(cp, ls, le, "[strata]") == 1 { sec = 1 }
             else if toml.match_key(cp, ls, le, "[tools]") == 1 { sec = 2 }
@@ -698,19 +698,19 @@ fn ops_load_config() -> i64 {
             continue
         }
         eq = ls
-        loop eq < le and arena.rd8(cp + eq) != 61 { eq += 1 }
+        loop eq < le and mem.rd8(cp + eq) != 61 { eq += 1 }
         if eq >= le { continue }
         ke = toml.trim_right(cp, ls, eq)
         # keys may be quoted ("Edit file with nano" = "nano %p")
-        if ke > ls and arena.rd8(cp + ls) == 34 {
+        if ke > ls and mem.rd8(cp + ls) == 34 {
             ls += 1
-            if ke > ls and arena.rd8(cp + ke - 1) == 34 { ke -= 1 }
+            if ke > ls and mem.rd8(cp + ke - 1) == 34 { ke -= 1 }
         }
         vs = toml.trim_left(cp, eq + 1, le)
         ve = le
-        if vs < ve and arena.rd8(cp + vs) == 34 {
+        if vs < ve and mem.rd8(cp + vs) == 34 {
             vs += 1
-            if ve > vs and arena.rd8(cp + ve - 1) == 34 { ve -= 1 }
+            if ve > vs and mem.rd8(cp + ve - 1) == 34 { ve -= 1 }
         }
         kl = ke - ls
         vl = ve - vs
@@ -718,8 +718,8 @@ fn ops_load_config() -> i64 {
             m = vl
             if m > 510 { m = 510 }
             bp = _ops_ptr_bin()
-            for j in 0..m { arena.wr8(bp + j, arena.rd8(cp + vs + j)) }
-            arena.wr8(bp + m, 0)
+            for j in 0..m { mem.wr8(bp + j, mem.rd8(cp + vs + j)) }
+            mem.wr8(bp + m, 0)
             g_ops_bin_len = m
         }
         if sec == 3 and g_ops_hot_cnt < 32 and kl > 0 and vl > 0 {
@@ -742,7 +742,7 @@ fn ops_load_config() -> i64 {
                 if _ops_cstr_len(np2) != kl { hit = 0 }
                 if hit == 1 {
                     for uj in 0..kl {
-                        if arena.rd8(np2 + uj) != arena.rd8(cp + ls + uj) {
+                        if mem.rd8(np2 + uj) != mem.rd8(cp + ls + uj) {
                             hit = 0
                             break
                         }
@@ -763,14 +763,14 @@ fn ops_load_config() -> i64 {
             np = _ops_ptr_tn(parsed_tools)
             nm = kl
             if nm > 62 { nm = 62 }
-            for j in 0..nm { arena.wr8(np + j, arena.rd8(cp + ls + j)) }
-            arena.wr8(np + nm, 0)
+            for j in 0..nm { mem.wr8(np + j, mem.rd8(cp + ls + j)) }
+            mem.wr8(np + nm, 0)
             _set_tn_len(parsed_tools, nm)
             tcp = _ops_ptr_tc(parsed_tools)
             cm = vl
             if cm > 254 { cm = 254 }
-            for j in 0..cm { arena.wr8(tcp + j, arena.rd8(cp + vs + j)) }
-            arena.wr8(tcp + cm, 0)
+            for j in 0..cm { mem.wr8(tcp + j, mem.rd8(cp + vs + j)) }
+            mem.wr8(tcp + cm, 0)
             _set_tc_len(parsed_tools, cm)
             parsed_tools += 1
         }
@@ -870,7 +870,7 @@ fn ops_run_capture(bin_ptr: i64, a1: i64, a2: i64, a3: i64, a4: i64) -> i64 {
         tot += nr
     }
     sys.close(rd_fd)
-    arena.wr8(op + tot, 0)
+    mem.wr8(op + tot, 0)
     g_ops_out_len = tot
     ssl = _ops_status[0..16]
     sp = sys.slice_ptr(ssl)
@@ -888,49 +888,49 @@ fn ops_run_shell(cwd_ptr: i64, cwd_len: i64, cmd_ptr: i64, cmd_len: i64) -> i64 
     if cmd_len <= 0 { return 0 }
     # Title: "$ <cmd>"
     tp = _ops_ptr_title()
-    arena.wr8(tp, 36)
-    arena.wr8(tp + 1, 32)
+    mem.wr8(tp, 36)
+    mem.wr8(tp + 1, 32)
     tl = cmd_len
     if tl > 96 { tl = 96 }
-    for ti in 0..tl { arena.wr8(tp + 2 + ti, arena.rd8(cmd_ptr + ti)) }
-    arena.wr8(tp + 2 + tl, 0)
+    for ti in 0..tl { mem.wr8(tp + 2 + ti, mem.rd8(cmd_ptr + ti)) }
+    mem.wr8(tp + 2 + tl, 0)
     g_ops_title_len = tl + 2
     # Build: cd '<escaped_cwd>' && <cmd>
     scp = _ops_sh_cmd.ptr
     pos = 0
     pref = "cd '"
     for pi in 0..pref.len {
-        arena.wr8(scp + pos, pref[pi])
+        mem.wr8(scp + pos, pref[pi])
         pos += 1
     }
     ci = 0
     loop ci < cwd_len and pos < 1900 {
-        ch = arena.rd8(cwd_ptr + ci)
+        ch = mem.rd8(cwd_ptr + ci)
         if ch == 39 {
             # '\''
-            arena.wr8(scp + pos, 39)
-            arena.wr8(scp + pos + 1, 92)
-            arena.wr8(scp + pos + 2, 39)
-            arena.wr8(scp + pos + 3, 39)
+            mem.wr8(scp + pos, 39)
+            mem.wr8(scp + pos + 1, 92)
+            mem.wr8(scp + pos + 2, 39)
+            mem.wr8(scp + pos + 3, 39)
             pos += 4
         } else {
-            arena.wr8(scp + pos, ch)
+            mem.wr8(scp + pos, ch)
             pos += 1
         }
         ci += 1
     }
     mid = "' && "
     for mi in 0..mid.len {
-        arena.wr8(scp + pos, mid[mi])
+        mem.wr8(scp + pos, mid[mi])
         pos += 1
     }
     ki = 0
     loop ki < cmd_len and pos < 2040 {
-        arena.wr8(scp + pos, arena.rd8(cmd_ptr + ki))
+        mem.wr8(scp + pos, mem.rd8(cmd_ptr + ki))
         pos += 1
         ki += 1
     }
-    arena.wr8(scp + pos, 0)
+    mem.wr8(scp + pos, 0)
     sh_p = _ops_sh.ptr
     dc_p = _ops_dashc.ptr
     _copy_str_c(sh_p, "/bin/sh", 16)
@@ -944,17 +944,17 @@ fn ops_run_shell(cwd_ptr: i64, cwd_len: i64, cmd_ptr: i64, cmd_len: i64) -> i64 
 
 @no_alloc
 fn _join_entry_path(dir_ptr: i64, dir_len: i64, name: []u8, dst: i64) -> i64 {
-    for i in 0..dir_len { arena.wr8(dst + i, arena.rd8(dir_ptr + i)) }
+    for i in 0..dir_len { mem.wr8(dst + i, mem.rd8(dir_ptr + i)) }
     pos = dir_len
-    if pos > 0 and arena.rd8(dst + pos - 1) != 47 {
-        arena.wr8(dst + pos, 47)
+    if pos > 0 and mem.rd8(dst + pos - 1) != 47 {
+        mem.wr8(dst + pos, 47)
         pos += 1
     }
     for j in 0..name.len {
-        arena.wr8(dst + pos + j, name[j])
+        mem.wr8(dst + pos + j, name[j])
     }
     pos += name.len
-    arena.wr8(dst + pos, 0)
+    mem.wr8(dst + pos, 0)
     return pos
 }
 
@@ -1071,11 +1071,11 @@ fn ops_open_terminal(dir_ptr: i64, dir_len: i64) -> i64 {
     cb = _ops_sh_cmd.ptr
     pos = fmt.put_str(cb, 2048, 0, "cd '")
     for i in 0..dir_len {
-        c = arena.rd8(dir_ptr + i)
+        c = mem.rd8(dir_ptr + i)
         if c == 39 {
             pos = fmt.put_str(cb, 2048, pos, "'\\''")
         } else if pos < 1600 {
-            arena.wr8(cb + pos, c)
+            mem.wr8(cb + pos, c)
             pos += 1
         }
     }
@@ -1084,19 +1084,19 @@ fn ops_open_terminal(dir_ptr: i64, dir_len: i64) -> i64 {
     for t in 0..g_ops_tool_cnt {
         np = _ops_ptr_tn(t)
         nl = ops_tool_name_len(t)
-        if nl == 8 and arena.rd8(np) == 116 and arena.rd8(np + 1) == 101 and arena.rd8(np + 2) == 114 and arena.rd8(np + 3) == 109 {
+        if nl == 8 and mem.rd8(np) == 116 and mem.rd8(np + 1) == 101 and mem.rd8(np + 2) == 114 and mem.rd8(np + 3) == 109 {
             cp = _ops_ptr_tc(t)
             cl = ops_tool_cmd_len(t)
             if cl > 0 and pos + cl * 2 + 40 < 1900 {
                 pos = fmt.put_str(cb, 2048, pos, "command -v ")
                 for k in 0..cl {
-                    if arena.rd8(cp + k) == 32 { break }
-                    arena.wr8(cb + pos, arena.rd8(cp + k))
+                    if mem.rd8(cp + k) == 32 { break }
+                    mem.wr8(cb + pos, mem.rd8(cp + k))
                     pos += 1
                 }
                 pos = fmt.put_str(cb, 2048, pos, " >/dev/null 2>&1 && exec ")
                 for k in 0..cl {
-                    arena.wr8(cb + pos, arena.rd8(cp + k))
+                    mem.wr8(cb + pos, mem.rd8(cp + k))
                     pos += 1
                 }
                 pos = fmt.put_str(cb, 2048, pos, "; ")
@@ -1104,7 +1104,7 @@ fn ops_open_terminal(dir_ptr: i64, dir_len: i64) -> i64 {
         }
     }
     pos = fmt.put_str(cb, 2048, pos, "for t in ptyxis kgx gnome-terminal kitty alacritty foot konsole wezterm xfce4-terminal xterm; do command -v \"$t\" >/dev/null 2>&1 && exec \"$t\"; done)")
-    arena.wr8(cb + pos, 0)
+    mem.wr8(cb + pos, 0)
     ops_spawn_detached(cb)
     _set_title("Terminal")
     _set_out_msg("Opened terminal in current directory.\n", 0)
@@ -1121,16 +1121,16 @@ fn ops_open_file_system(p: i64) -> i64 {
     cb = _ops_sh_cmd.ptr
     pos = fmt.put_str(cb, 2048, 0, "xdg-open '")
     for i in 0..fl {
-        c = arena.rd8(_ops_src.ptr + i)
+        c = mem.rd8(_ops_src.ptr + i)
         if c == 39 {
             pos = fmt.put_str(cb, 2048, pos, "'\\''")
         } else if pos < 1900 {
-            arena.wr8(cb + pos, c)
+            mem.wr8(cb + pos, c)
             pos += 1
         }
     }
     pos = fmt.put_str(cb, 2048, pos, "' >/dev/null 2>&1")
-    arena.wr8(cb + pos, 0)
+    mem.wr8(cb + pos, 0)
     ops_spawn_detached(cb)
     _set_title("Open (xdg-open)")
     _set_out_msg("Opened file with system default application.\n", 0)
@@ -1141,18 +1141,18 @@ fn ops_open_file_system(p: i64) -> i64 {
 fn ops_clip_read(dst: i64, cap: i64) -> i64 {
     cb = _ops_sh_cmd.ptr
     cl = fmt.put_str(cb, 2048, 0, "wl-paste -n 2>/dev/null || xclip -o -selection clipboard 2>/dev/null || xsel -ob 2>/dev/null")
-    arena.wr8(cb + cl, 0)
+    mem.wr8(cb + cl, 0)
     wd = _ops_tmp.ptr
     wl = fmt.put_str(wd, 16, 0, "/tmp")
-    arena.wr8(wd + wl, 0)
+    mem.wr8(wd + wl, 0)
     rc = ops_run_shell(wd, wl, cb, cl)
     if rc != 0 { return 0 }
     n = g_ops_out_len
     if n <= 0 { return 0 }
     if n > cap - 1 { n = cap - 1 }
     op = _ops_out.ptr
-    for i in 0..n { arena.wr8(dst + i, arena.rd8(op + i)) }
-    arena.wr8(dst + n, 0)
+    for i in 0..n { mem.wr8(dst + i, mem.rd8(op + i)) }
+    mem.wr8(dst + n, 0)
     return n
 }
 
@@ -1215,7 +1215,7 @@ fn _pc_has_substr(base: i64, n: i64, needle: []u8) -> i64 {
     loop i + nl <= n {
         ok = 1
         for j in 0..nl {
-            if arena.rd8(base + i + j) != needle[j] { ok = 0; break }
+            if mem.rd8(base + i + j) != needle[j] { ok = 0; break }
         }
         if ok == 1 { return 1 }
         i += 1
@@ -1239,16 +1239,16 @@ fn _pc_json_str(base: i64, n: i64, key: []u8, dst: i64, cap: i64) -> i64 {
     ol = 0
     pos = vs
     loop pos < ve and ol + 1 < cap {
-        c = arena.rd8(base + pos)
+        c = mem.rd8(base + pos)
         if c == 92 and pos + 1 < ve {
             pos += 1
-            c = arena.rd8(base + pos)
+            c = mem.rd8(base + pos)
         }
-        arena.wr8(dst + ol, c)
+        mem.wr8(dst + ol, c)
         ol += 1
         pos += 1
     }
-    arena.wr8(dst + ol, 0)
+    mem.wr8(dst + ol, 0)
     return ol
 }
 
@@ -1256,15 +1256,15 @@ fn _pc_json_str(base: i64, n: i64, key: []u8, dst: i64, cap: i64) -> i64 {
 fn _pc_set_basename(path_p: i64, path_l: i64) {
     last_sl = -1
     for i in 0..path_l {
-        if arena.rd8(path_p + i) == 47 { last_sl = i }
+        if mem.rd8(path_p + i) == 47 { last_sl = i }
     }
     st = last_sl + 1
     nl = path_l - st
     if nl <= 0 { nl = 0 }
     if nl > 120 { nl = 120 }
     np = _pc_ptr_name()
-    for j in 0..nl { arena.wr8(np + j, arena.rd8(path_p + st + j)) }
-    arena.wr8(np + nl, 0)
+    for j in 0..nl { mem.wr8(np + j, mem.rd8(path_p + st + j)) }
+    mem.wr8(np + nl, 0)
     g_pc_name_len = nl
 }
 
@@ -1323,7 +1323,7 @@ fn _pc_exec_json(a1: i64, a2: i64, a3: i64, a4: i64, a5: i64, a6: i64, a7: i64, 
         tot += nr
     }
     sys.close(rd_fd)
-    arena.wr8(op + tot, 0)
+    mem.wr8(op + tot, 0)
     g_pc_out_len = tot
     ssl = _ops_status[0..16]
     sp = sys.slice_ptr(ssl)
@@ -1340,8 +1340,8 @@ fn _pc_parse_resp(rc: i64, op_name: []u8) {
     if rc != 0 or json_scan.extract_bool(op, n, "ok", 0) != 1 {
         el = _pc_json_str(op, n, "code", _pc_ptr_err(), 192)
         if el > 0 and el + 2 < 190 {
-            arena.wr8(_pc_ptr_err() + el, 58)
-            arena.wr8(_pc_ptr_err() + el + 1, 32)
+            mem.wr8(_pc_ptr_err() + el, 58)
+            mem.wr8(_pc_ptr_err() + el + 1, 32)
             el2 = _pc_json_str(op, n, "error", _pc_ptr_err() + el + 2, 192 - el - 2)
             g_pc_err_len = el + 2 + el2
         } else {
@@ -1463,12 +1463,12 @@ fn ops_proc_start_selected(pane: i64) -> i64 {
         # Keep currently tracked bin in _pc_prev on restart via button
         a7s = _pc_a7[0..512]
         a7 = sys.slice_ptr(a7s)
-        for i in 0..g_pc_bin_len { arena.wr8(a7 + i, arena.rd8(_pc_ptr_bin() + i)) }
-        arena.wr8(a7 + g_pc_bin_len, 0)
+        for i in 0..g_pc_bin_len { mem.wr8(a7 + i, mem.rd8(_pc_ptr_bin() + i)) }
+        mem.wr8(a7 + g_pc_bin_len, 0)
         g_pc_prev_len = g_pc_bin_len
     }
-    for j in 0..pl { arena.wr8(_pc_ptr_bin() + j, arena.rd8(a3 + j)) }
-    arena.wr8(_pc_ptr_bin() + pl, 0)
+    for j in 0..pl { mem.wr8(_pc_ptr_bin() + j, mem.rd8(a3 + j)) }
+    mem.wr8(_pc_ptr_bin() + pl, 0)
     g_pc_bin_len = pl
     _pc_set_basename(_pc_ptr_bin(), pl)
     a1s = _ops_a1[0..64]
@@ -1591,8 +1591,8 @@ fn ops_um_ext_len(i: i64) -> i64 = _ops_cstr_len(_ops_um_ext_ptr(i))
 fn _ops_store(dst: i64, cap: i64, src: i64, n: i64) -> i64 {
     m = n
     if m > cap - 1 { m = cap - 1 }
-    for i in 0..m { arena.wr8(dst + i, arena.rd8(src + i)) }
-    arena.wr8(dst + m, 0)
+    for i in 0..m { mem.wr8(dst + i, mem.rd8(src + i)) }
+    mem.wr8(dst + m, 0)
     return m
 }
 
@@ -1615,24 +1615,24 @@ fn _ops_hot_mkdirs() -> i64 {
     pos = _ops_store(p, 1024, hp, hl)
     sub1 = "/.config"
     for i in 0..sub1.len {
-        arena.wr8(p + pos, sub1[i])
+        mem.wr8(p + pos, sub1[i])
         pos += 1
     }
-    arena.wr8(p + pos, 0)
+    mem.wr8(p + pos, 0)
     sys.mkdir(p, 493)
     sub2 = "/strcomander"
     for i in 0..sub2.len {
-        arena.wr8(p + pos, sub2[i])
+        mem.wr8(p + pos, sub2[i])
         pos += 1
     }
-    arena.wr8(p + pos, 0)
+    mem.wr8(p + pos, 0)
     sys.mkdir(p, 493)
     sub3 = "/hotlist.toml"
     for i in 0..sub3.len {
-        arena.wr8(p + pos, sub3[i])
+        mem.wr8(p + pos, sub3[i])
         pos += 1
     }
-    arena.wr8(p + pos, 0)
+    mem.wr8(p + pos, 0)
     return pos
 }
 
@@ -1644,7 +1644,7 @@ fn _ops_hot_find_path(path_ptr: i64, path_len: i64) -> i64 {
         if el == path_len {
             same = 1
             for k in 0..el {
-                if arena.rd8(ep + k) != arena.rd8(path_ptr + k) {
+                if mem.rd8(ep + k) != mem.rd8(path_ptr + k) {
                     same = 0
                     break
                 }
@@ -1668,26 +1668,26 @@ fn ops_hot_save() -> i64 {
         pp = _ops_hot_path_ptr(i)
         pl = _ops_cstr_len(pp)
         if nl > 0 and pl > 0 and pos + nl + pl + 16 < 8190 {
-            arena.wr8(out + pos, 34)
+            mem.wr8(out + pos, 34)
             pos += 1
             for k in 0..nl {
-                c = arena.rd8(np + k)
+                c = mem.rd8(np + k)
                 if c != 34 and c != 10 and c != 13 {
-                    arena.wr8(out + pos, c)
+                    mem.wr8(out + pos, c)
                     pos += 1
                 }
             }
             pos = fmt.put_str(out, 8192, pos, "\" = \"")
             for k in 0..pl {
-                c = arena.rd8(pp + k)
+                c = mem.rd8(pp + k)
                 if c != 34 and c != 10 and c != 13 {
-                    arena.wr8(out + pos, c)
+                    mem.wr8(out + pos, c)
                     pos += 1
                 }
             }
-            arena.wr8(out + pos, 34)
+            mem.wr8(out + pos, 34)
             pos += 1
-            arena.wr8(out + pos, 10)
+            mem.wr8(out + pos, 10)
             pos += 1
         }
     }
@@ -1709,24 +1709,24 @@ fn ops_hot_load_user() -> i64 {
     sys.close(fd)
     if n <= 0 { return g_ops_hot_cnt }
     cp = _ops_hbuf.ptr
-    arena.wr8(cp + n, 0)
+    mem.wr8(cp + n, 0)
     pos = 0
     loop pos < n {
         ls = pos
-        loop pos < n and arena.rd8(cp + pos) != 10 { pos += 1 }
+        loop pos < n and mem.rd8(cp + pos) != 10 { pos += 1 }
         le = pos
         if pos < n { pos += 1 }
         eq = ls
-        loop eq < le and arena.rd8(cp + eq) != 61 { eq += 1 }
+        loop eq < le and mem.rd8(cp + eq) != 61 { eq += 1 }
         if eq < le {
             ks = ls
-            loop ks < eq and (arena.rd8(cp + ks) == 32 or arena.rd8(cp + ks) == 9 or arena.rd8(cp + ks) == 34) { ks += 1 }
+            loop ks < eq and (mem.rd8(cp + ks) == 32 or mem.rd8(cp + ks) == 9 or mem.rd8(cp + ks) == 34) { ks += 1 }
             ke = eq
-            loop ke > ks and (arena.rd8(cp + ke - 1) == 32 or arena.rd8(cp + ke - 1) == 9 or arena.rd8(cp + ke - 1) == 34) { ke -= 1 }
+            loop ke > ks and (mem.rd8(cp + ke - 1) == 32 or mem.rd8(cp + ke - 1) == 9 or mem.rd8(cp + ke - 1) == 34) { ke -= 1 }
             vs = eq + 1
-            loop vs < le and (arena.rd8(cp + vs) == 32 or arena.rd8(cp + vs) == 9 or arena.rd8(cp + vs) == 34) { vs += 1 }
+            loop vs < le and (mem.rd8(cp + vs) == 32 or mem.rd8(cp + vs) == 9 or mem.rd8(cp + vs) == 34) { vs += 1 }
             ve = le
-            loop ve > vs and (arena.rd8(cp + ve - 1) == 32 or arena.rd8(cp + ve - 1) == 9 or arena.rd8(cp + ve - 1) == 13 or arena.rd8(cp + ve - 1) == 34) { ve -= 1 }
+            loop ve > vs and (mem.rd8(cp + ve - 1) == 32 or mem.rd8(cp + ve - 1) == 9 or mem.rd8(cp + ve - 1) == 13 or mem.rd8(cp + ve - 1) == 34) { ve -= 1 }
             if ke > ks and ve > vs and g_ops_hot_cnt < 32 {
                 if _ops_hot_find_path(cp + vs, ve - vs) < 0 {
                     idx = g_ops_hot_cnt
@@ -1799,8 +1799,8 @@ fn _home_probe() -> i64 {
     ep = sys.slice_ptr(esl)
     path = "/proc/self/environ"
     pp = _ops_um_tmp.ptr
-    for i in 0..path.len { arena.wr8(pp + i, path[i]) }
-    arena.wr8(pp + path.len, 0)
+    for i in 0..path.len { mem.wr8(pp + i, path[i]) }
+    mem.wr8(pp + path.len, 0)
     fd = sys.open(pp, 0, 0)
     if fd >= 0 {
         n = sys.read(fd, ep, 1000)
@@ -1808,20 +1808,20 @@ fn _home_probe() -> i64 {
         pos = 0
         loop pos < n {
             end = pos
-            loop end < n and arena.rd8(ep + end) != 0 { end += 1 }
-            if end - pos > 5 and arena.rd8(ep + pos) == 72 and arena.rd8(ep + pos + 1) == 79 and arena.rd8(ep + pos + 2) == 77 and arena.rd8(ep + pos + 3) == 69 and arena.rd8(ep + pos + 4) == 61 {
+            loop end < n and mem.rd8(ep + end) != 0 { end += 1 }
+            if end - pos > 5 and mem.rd8(ep + pos) == 72 and mem.rd8(ep + pos + 1) == 79 and mem.rd8(ep + pos + 2) == 77 and mem.rd8(ep + pos + 3) == 69 and mem.rd8(ep + pos + 4) == 61 {
                 hl = end - pos - 5
                 if hl > 500 { hl = 500 }
-                for k in 0..hl { arena.wr8(_ops_home.ptr + k, arena.rd8(ep + pos + 5 + k)) }
-                arena.wr8(_ops_home.ptr + hl, 0)
+                for k in 0..hl { mem.wr8(_ops_home.ptr + k, mem.rd8(ep + pos + 5 + k)) }
+                mem.wr8(_ops_home.ptr + hl, 0)
                 g_ops_home_len = hl
                 return _ops_home.ptr
             }
             pos = end + 1
         }
     }
-    arena.wr8(_ops_home.ptr, 47)
-    arena.wr8(_ops_home.ptr + 1, 0)
+    mem.wr8(_ops_home.ptr, 47)
+    mem.wr8(_ops_home.ptr + 1, 0)
     g_ops_home_len = 1
     return _ops_home.ptr
 }
@@ -1842,13 +1842,13 @@ fn ops_expand_cmd(cp: i64, cl: i64, pane: i64, dst: i64, cap: i64) -> i64 {
     dl = vfs.v_path_len(pane)
     pos = 0
     for k in 0..cl {
-        c = arena.rd8(cp + k)
+        c = mem.rd8(cp + k)
         if c == 37 and k + 1 < cl {
-            nx = arena.rd8(cp + k + 1)
+            nx = mem.rd8(cp + k + 1)
             if nx == 102 {
                 for j in 0..nl {
                     if pos < cap - 1 {
-                        arena.wr8(dst + pos, arena.rd8(np + j))
+                        mem.wr8(dst + pos, mem.rd8(np + j))
                         pos += 1
                     }
                 }
@@ -1858,7 +1858,7 @@ fn ops_expand_cmd(cp: i64, cl: i64, pane: i64, dst: i64, cap: i64) -> i64 {
             if nx == 112 {
                 for j in 0..fl {
                     if pos < cap - 1 {
-                        arena.wr8(dst + pos, arena.rd8(fp + j))
+                        mem.wr8(dst + pos, mem.rd8(fp + j))
                         pos += 1
                     }
                 }
@@ -1868,7 +1868,7 @@ fn ops_expand_cmd(cp: i64, cl: i64, pane: i64, dst: i64, cap: i64) -> i64 {
             if nx == 100 {
                 for j in 0..dl {
                     if pos < cap - 1 {
-                        arena.wr8(dst + pos, arena.rd8(dp + j))
+                        mem.wr8(dst + pos, mem.rd8(dp + j))
                         pos += 1
                     }
                 }
@@ -1877,11 +1877,11 @@ fn ops_expand_cmd(cp: i64, cl: i64, pane: i64, dst: i64, cap: i64) -> i64 {
             }
         }
         if pos < cap - 1 {
-            arena.wr8(dst + pos, c)
+            mem.wr8(dst + pos, c)
             pos += 1
         }
     }
-    arena.wr8(dst + pos, 0)
+    mem.wr8(dst + pos, 0)
     return pos
 }
 
@@ -1901,15 +1901,15 @@ fn ops_um_applies(i: i64, pane: i64) -> i64 {
     # walk the space separated list of ".ext" filters
     pos = 0
     loop pos < el {
-        loop pos < el and arena.rd8(ep + pos) == 32 { pos += 1 }
+        loop pos < el and mem.rd8(ep + pos) == 32 { pos += 1 }
         st = pos
-        loop pos < el and arena.rd8(ep + pos) != 32 { pos += 1 }
+        loop pos < el and mem.rd8(ep + pos) != 32 { pos += 1 }
         fl = pos - st
         if fl > 0 and fl <= nl {
             ok = 1
             for k in 0..fl {
-                a = arena.rd8(ep + st + k)
-                b = arena.rd8(np + nl - fl + k)
+                a = mem.rd8(ep + st + k)
+                b = mem.rd8(np + nl - fl + k)
                 if a >= 65 and a <= 90 { a += 32 }
                 if b >= 65 and b <= 90 { b += 32 }
                 if a != b {
